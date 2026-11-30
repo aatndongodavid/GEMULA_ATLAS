@@ -286,7 +286,8 @@ class AtlasStockView(ctk.CTkFrame):
         for label, key in fields:
             ctk.CTkLabel(dialog, text=label).grid(row=row, column=0, padx=10, pady=5, sticky="e")
             entry = ctk.CTkEntry(dialog)
-            entry.insert(0, str(product.get(key, "")))
+            value = product.get(key)
+            entry.insert(0, "" if value is None else str(value))
             entry.grid(row=row, column=1, padx=10, pady=5, sticky="ew")
             entries[key] = entry
             row += 1

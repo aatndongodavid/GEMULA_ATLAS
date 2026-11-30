@@ -4,6 +4,7 @@ core/analytics.py
 Analyse de séries temporelles (ARIMA / SARIMAX).
 """
 from __future__ import annotations
+from datetime import timedelta
 from typing import Optional, List, Dict, Any, Tuple
 import numpy as np
 import pandas as pd
@@ -61,6 +62,17 @@ class AtlasTimeSeriesAnalyzer:
         except:
             return None
 
+    def _is_usable(self, results, steps: int = 30) -> bool:
+        """Écarte les ajustements non convergés ou dont la prévision diverge."""
+        if not (results.mle_retvals or {}).get('converged', True) or not np.isfinite(results.aic):
+            return False
+        prediction = results.get_forecast(steps=steps)
+        mean = np.asarray(prediction.predicted_mean)
+        if not (np.isfinite(mean).all() and np.isfinite(np.asarray(prediction.conf_int())).all()):
+            return False
+        # Une prévision à plus de 10 fois le maximum observé n'est pas crédible
+        return np.abs(mean).max() <= 10 * max(np.abs(self.data).max(), 1)
+
     def auto_sarima_manual(self, max_p=3, max_d=1, max_q=3, max_P=1, max_D=1, max_Q=1, m=None):
         if m is None:
             m = AtlasConfig.settings.get('seasonality_period', 12)
@@ -75,7 +87,7 @@ class AtlasTimeSeriesAnalyzer:
                     try:
                         model = ARIMA(self.data, order=(p,d,q))
                         results = model.fit(method_kwargs={'maxiter':200})
-                        if results.aic < best_aic:
+                        if results.aic < best_aic and self._is_usable(results):
                             best_aic = results.aic
                             best_order = (p,d,q)
                             best_seasonal_order = None
@@ -86,10 +98,10 @@ class AtlasTimeSeriesAnalyzer:
                         for D in range(max_D+1):
                             for Q in range(max_Q+1):
                                 try:
-                                    model = SARIMAX(self.data, order=(p,d,q), seasonal_order=(P,D,Q,m),
-                                                    enforce_stationarity=False, enforce_invertibility=False)
+                                    # Contraintes de stationnarité et d'inversibilité actives (par défaut)
+                                    model = SARIMAX(self.data, order=(p,d,q), seasonal_order=(P,D,Q,m))
                                     results = model.fit(disp=False, method='lbfgs', maxiter=200)
-                                    if results.aic < best_aic:
+                                    if results.aic < best_aic and self._is_usable(results):
                                         best_aic = results.aic
                                         best_order = (p,d,q)
                                         best_seasonal_order = (P,D,Q,m)
@@ -114,7 +126,8 @@ class AtlasTimeSeriesAnalyzer:
             raise ValueError("Aucun modèle n'a été ajusté")
         forecast_result = self.model_fit.get_forecast(steps=steps)
         forecast = forecast_result.predicted_mean
-        conf_int = forecast_result.conf_int(alpha=alpha)
+        # Tableau NumPy : les graphiques et rapports l'indexent en [ligne, colonne]
+        conf_int = np.asarray(forecast_result.conf_int(alpha=alpha))
         self.forecast_result = {
             'forecast': forecast,
             'conf_int': conf_int
