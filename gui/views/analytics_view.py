@@ -10,11 +10,13 @@ import csv
 import json
 import hashlib
 import sqlite3
+import tempfile
 import threading
 import webbrowser
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 
+import pandas as pd
 import customtkinter as ctk
 from PIL import Image, ImageTk
 import tkinter as tk
@@ -34,7 +36,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.patches import Rectangle
 import matplotlib.dates as mdates
 
-from reportlab.lib              import colors as rl_colors
+from reportlab.lib              import colors
 from reportlab.lib.pagesizes    import A4, landscape
 from reportlab.platypus         import (SimpleDocTemplate, Table, TableStyle,
                                         Paragraph, Spacer, Image as RLImage)
@@ -121,15 +123,18 @@ class AtlasAnalyticsView(ctk.CTkFrame):
 
     def run_analysis(self):
         serie_type = self.series_var.get()
+        # Le CA se somme sans joindre les lignes, sinon chaque facture serait comptée plusieurs fois
         if "CA" in serie_type:
-            field = "total_ttc"
+            field = "SUM(i.total_ttc)"
+            join = ""
         else:
             field = "SUM(il.quantity)"
+            join = "LEFT JOIN invoice_lines il ON i.id = il.invoice_id"
 
         rows = self.app.db.fetch_all(f"""
             SELECT date(i.invoice_date) as day, {field} as value
             FROM invoices i
-            LEFT JOIN invoice_lines il ON i.id = il.invoice_id
+            {join}
             WHERE i.invoice_date >= date('now', '-90 days') AND i.status != 'draft'
             GROUP BY day
             ORDER BY day
@@ -275,7 +280,7 @@ class AtlasAnalyticsView(ctk.CTkFrame):
             story.append(table)
             story.append(Spacer(1, 12))
 
-            forecast_narrative = narrative.forecast_narrative(forecast.values, conf_int)
+            forecast_narrative = narrative.forecast_narrative(forecast.values, conf_int, self.analyzer.data.values)
             story.append(Paragraph("Analyse des prévisions", section_style))
             story.append(Paragraph(forecast_narrative, normal_style))
 

@@ -9,6 +9,7 @@ import sys
 import csv
 import json
 import hashlib
+import shutil
 import sqlite3
 import threading
 import webbrowser

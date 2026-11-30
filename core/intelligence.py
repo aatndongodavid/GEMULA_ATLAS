@@ -4,6 +4,7 @@ core/intelligence.py
 Moteurs d'intelligence et de narration automatique.
 """
 from __future__ import annotations
+from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 import numpy as np
 import pandas as pd
@@ -72,17 +73,18 @@ class AtlasNarrativeEngine:
 
         return " ".join(parts)
 
-    def forecast_narrative(self, forecast_values, conf_int, period="30 jours") -> str:
+    def forecast_narrative(self, forecast_values, conf_int, history, period="30 jours") -> str:
         avg_forecast = np.mean(forecast_values)
-        last_known = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date >= date('now', '-30 days') AND status != 'draft'")['total'] or 0
+        # Comparaison de moyennes journalières, sur la même série que la prévision
+        last_known = np.mean(history[-30:])
         trend = "hausse" if avg_forecast > last_known else "baisse" if avg_forecast < last_known else "stabilité"
         change_pct = ((avg_forecast - last_known) / last_known * 100) if last_known else 0
 
         text = f"Sur les {period} à venir, le modèle prévoit une {trend} des ventes. "
         if trend == "hausse":
-            text += f"Les prévisions indiquent une augmentation de {change_pct:.1f}% par rapport à la période précédente, avec un montant moyen estimé à {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
+            text += f"Les prévisions indiquent une augmentation de {change_pct:.1f}% par rapport à la période précédente, avec un montant journalier moyen estimé à {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
         elif trend == "baisse":
-            text += f"Une diminution de {abs(change_pct):.1f}% est anticipée, avec un montant moyen de {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
+            text += f"Une diminution de {abs(change_pct):.1f}% est anticipée, avec un montant journalier moyen de {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
         else:
             text += f"Le niveau d'activité resterait stable autour de {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
 

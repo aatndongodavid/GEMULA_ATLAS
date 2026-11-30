@@ -17,6 +17,13 @@ import webbrowser
 import pandas as pd
 import numpy as np
 
+from reportlab.lib              import colors
+from reportlab.lib.pagesizes    import A4
+from reportlab.platypus         import (SimpleDocTemplate, Table, TableStyle,
+                                        Paragraph, Spacer, Image as RLImage)
+from reportlab.lib.styles       import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units        import inch
+
 from config   import AtlasConfig
 from database import AtlasDatabase
 
@@ -71,36 +78,37 @@ class InvoiceEngine:
 
         total_ttc = total_ht + total_tax
 
-        invoice_number = self.generate_invoice_number()
+        # Transaction : tout est validé à la sortie du bloc, ou annulé en cas d'erreur
+        with self.db.conn:
+            invoice_number = self.generate_invoice_number()
 
-        self.db.execute("""
-            INSERT INTO invoices (invoice_number, customer_id, invoice_date, due_date,
-                                  total_ht, total_tax, total_ttc, notes, status, created_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?)
-        """, (invoice_number, customer_id, invoice_date, due_date, total_ht, total_tax, total_ttc, notes, self.app.current_user['id']))
-        invoice_id = self.db.cursor.lastrowid
-
-        for line in lines:
             self.db.execute("""
-                INSERT INTO invoice_lines (invoice_id, product_id, description, quantity, unit_price,
-                                           tax_rate, discount, total_ht)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (invoice_id, line.get('product_id'), line['description'], line['quantity'],
-                  line['unit_price'], line.get('tax_rate', 0), line.get('discount', 0), line['total_ht']))
+                INSERT INTO invoices (invoice_number, customer_id, invoice_date, due_date,
+                                      total_ht, total_tax, total_ttc, notes, status, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?)
+            """, (invoice_number, customer_id, invoice_date, due_date, total_ht, total_tax, total_ttc, notes, self.app.current_user['id']))
+            invoice_id = self.db.cursor.lastrowid
 
-            if line.get('product_id'):
-                product = self.db.fetch_one("SELECT current_stock FROM products WHERE id = ?", (line['product_id'],))
-                if product and product['current_stock'] < line['quantity']:
-                    raise ValueError(f"Stock insuffisant pour le produit {line['description']}")
-
+            for line in lines:
                 self.db.execute("""
-                    INSERT INTO stock_movements (product_id, movement_type, quantity, unit_price, reason, reference, user_id)
-                    VALUES (?, 'out', ?, ?, 'Vente', ?, ?)
-                """, (line['product_id'], line['quantity'], line['unit_price'], invoice_number, self.app.current_user['id']))
-                self.db.execute("UPDATE products SET current_stock = current_stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                                (line['quantity'], line['product_id']))
+                    INSERT INTO invoice_lines (invoice_id, product_id, description, quantity, unit_price,
+                                               tax_rate, discount, total_ht)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (invoice_id, line.get('product_id'), line['description'], line['quantity'],
+                      line['unit_price'], line.get('tax_rate', 0), line.get('discount', 0), line['total_ht']))
 
-        self.db.commit()
+                if line.get('product_id'):
+                    product = self.db.fetch_one("SELECT current_stock FROM products WHERE id = ?", (line['product_id'],))
+                    if product and product['current_stock'] < line['quantity']:
+                        raise ValueError(f"Stock insuffisant pour le produit {line['description']}")
+
+                    self.db.execute("""
+                        INSERT INTO stock_movements (product_id, movement_type, quantity, unit_price, reason, reference, user_id)
+                        VALUES (?, 'out', ?, ?, 'Vente', ?, ?)
+                    """, (line['product_id'], line['quantity'], line['unit_price'], invoice_number, self.app.current_user['id']))
+                    self.db.execute("UPDATE products SET current_stock = current_stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                                    (line['quantity'], line['product_id']))
+
         self.app.log_action("invoice_created", f"Facture {invoice_number} créée")
         return invoice_id
 
@@ -305,9 +313,11 @@ class InvoiceEngine:
         story.append(Paragraph(f"FACTURE N° {invoice['invoice_number']}", title_style))
         story.append(Spacer(1, 12))
 
+        # Texte blanc : le style de section est du même bleu que le fond de l'en-tête
+        header_style = ParagraphStyle('ClientHeader', parent=section_style, textColor=colors.white, spaceAfter=0)
         client_date_data = [
-            [Paragraph("<b>Client</b>", section_style),
-             Paragraph("<b>Détails</b>", section_style)],
+            [Paragraph("<b>Client</b>", header_style),
+             Paragraph("<b>Détails</b>", header_style)],
             [f"{invoice['customer_name']}",
              f"Date: {invoice['invoice_date']}"],
             [f"{invoice['address'] or ''}",
@@ -341,8 +351,8 @@ class InvoiceEngine:
                 f"{line['total_ht']:.2f} {AtlasConfig.settings['currency']}"
             ])
 
-        if len(data) < 12:
-            for _ in range(12 - len(data)):
+        if len(data) < 10:
+            for _ in range(10 - len(data)):
                 data.append(["", "", "", "", ""])
 
         table = Table(data, colWidths=[200, 50, 80, 50, 80])
@@ -366,7 +376,7 @@ class InvoiceEngine:
             ["", "", "TVA:", f"{invoice['total_tax']:.2f} {AtlasConfig.settings['currency']}"],
             ["", "", "Total TTC:", f"{invoice['total_ttc']:.2f} {AtlasConfig.settings['currency']}"]
         ]
-        total_table = Table(total_data, colWidths=[200, 200, 100, 100])
+        total_table = Table(total_data, colWidths=[150, 100, 100, 110])  # même largeur que les lignes
         total_table.setStyle(TableStyle([
             ('ALIGN', (2,0), (2,-1), 'RIGHT'),
             ('ALIGN', (3,0), (3,-1), 'RIGHT'),
@@ -483,15 +493,17 @@ class PaymentEngine:
         self.app = app
 
     def record_payment(self, invoice_id: int, amount: float, method: str, reference: str = "", notes: str = ""):
-        self.db.execute("""
-            INSERT INTO payments (invoice_id, payment_date, amount, method, reference, notes)
-            VALUES (?, date('now'), ?, ?, ?, ?)
-        """, (invoice_id, amount, method, reference, notes))
-        self.db.commit()
-        self.update_invoice_status(invoice_id)
+        # Le paiement et le statut de la facture sont enregistrés ensemble, ou pas du tout
+        with self.db.conn:
+            self.db.execute("""
+                INSERT INTO payments (invoice_id, payment_date, amount, method, reference, notes)
+                VALUES (?, date('now'), ?, ?, ?, ?)
+            """, (invoice_id, amount, method, reference, notes))
+            self.update_invoice_status(invoice_id)
         self.app.log_action("payment_recorded", f"Facture {invoice_id} - {amount}")
 
     def update_invoice_status(self, invoice_id: int):
+        """Recalcule le statut ; la validation (commit) revient à l'appelant."""
         total_paid = self.db.fetch_one("SELECT SUM(amount) as total FROM payments WHERE invoice_id = ?", (invoice_id,))
         invoice = self.db.fetch_one("SELECT total_ttc FROM invoices WHERE id = ?", (invoice_id,))
         if invoice and total_paid['total']:
@@ -499,5 +511,4 @@ class PaymentEngine:
                 self.db.execute("UPDATE invoices SET status = 'paid', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (invoice_id,))
             elif total_paid['total'] > 0:
                 self.db.execute("UPDATE invoices SET status = 'partial', updated_at = CURRENT_TIMESTAMP WHERE id = ?", (invoice_id,))
-        self.db.commit()
 
