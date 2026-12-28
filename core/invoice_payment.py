@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import csv
 import json
+import math
 import hashlib
 import sqlite3
 from datetime import datetime, timedelta
@@ -17,15 +18,11 @@ import webbrowser
 import pandas as pd
 import numpy as np
 
-from reportlab.lib              import colors
-from reportlab.lib.pagesizes    import A4
-from reportlab.platypus         import (SimpleDocTemplate, Table, TableStyle,
-                                        Paragraph, Spacer, Image as RLImage)
-from reportlab.lib.styles       import getSampleStyleSheet, ParagraphStyle
-from reportlab.lib.units        import inch
 
 from config   import AtlasConfig
 from database import AtlasDatabase
+from core.formatting import format_money, round_money
+from core.invoice_pdf import build_invoice
 
 class InvoiceEngine:
     def __init__(self, db: AtlasDatabase, app):
@@ -33,21 +30,15 @@ class InvoiceEngine:
         self.app = app
 
     def generate_invoice_number(self) -> str:
-        if not AtlasConfig.settings["invoice_auto_numbering"]:
-            return ""
-        last = self.db.fetch_one("SELECT invoice_number FROM invoices ORDER BY id DESC LIMIT 1")
-        if last:
-            parts = last['invoice_number'].split('-')
-            if len(parts) == 3 and parts[0] == "FAC":
-                year = datetime.now().strftime("%Y")
-                if parts[1] == year:
-                    num = int(parts[2]) + 1
-                    return f"FAC-{year}-{num:04d}"
-        return f"FAC-{datetime.now().strftime('%Y')}-0001"
+        """Numéro suivant de l'année ; les numéros d'un autre format sont ignorés."""
+        prefix = f"FAC-{datetime.now():%Y}-"
+        rows = self.db.fetch_all("SELECT invoice_number FROM invoices WHERE invoice_number LIKE ?", (prefix + '%',))
+        numbers = [int(r['invoice_number'][len(prefix):]) for r in rows if r['invoice_number'][len(prefix):].isdigit()]
+        return f"{prefix}{max(numbers, default=0) + 1:04d}"
 
     def create_invoice(self, customer_id: int, lines: List[Dict], invoice_date: str = None,
                        due_date: str = None, notes: str = "") -> int:
-        customer = self.db.fetch_one("SELECT id FROM customers WHERE id = ? AND active = 1", (customer_id,))
+        customer = self.db.fetch_one("SELECT id, payment_terms FROM customers WHERE id = ? AND active = 1", (customer_id,))
         if not customer:
             raise ValueError("Client invalide ou inactif")
 
@@ -57,8 +48,12 @@ class InvoiceEngine:
         if not invoice_date:
             invoice_date = datetime.now().strftime("%Y-%m-%d")
         if not due_date:
-            due_days = AtlasConfig.settings.get("payment_terms", 30)
-            due_date = (datetime.now() + timedelta(days=due_days)).strftime("%Y-%m-%d")
+            due_days = customer['payment_terms']
+            if due_days is None:
+                due_days = AtlasConfig.settings.get("payment_terms", 30)
+            due_date = (datetime.strptime(invoice_date, "%Y-%m-%d") + timedelta(days=due_days)).strftime("%Y-%m-%d")
+        if due_date < invoice_date:
+            raise ValueError("L'échéance ne peut pas précéder la date de facture")
 
         total_ht = 0.0
         total_tax = 0.0
@@ -70,16 +65,19 @@ class InvoiceEngine:
             if line.get('discount', 0) < 0 or line.get('discount', 0) > 100:
                 raise ValueError("La remise doit être entre 0 et 100")
 
-            line_ht = line['quantity'] * line['unit_price'] * (1 - line.get('discount', 0)/100)
+            line_ht = round_money(line['quantity'] * line['unit_price'] * (1 - line.get('discount', 0)/100))
             line_tax = line_ht * line.get('tax_rate', 0) / 100
             total_ht += line_ht
             total_tax += line_tax
             line['total_ht'] = line_ht
 
-        total_ttc = total_ht + total_tax
+        total_ht = round_money(total_ht)
+        total_tax = round_money(total_tax)
+        total_ttc = round_money(total_ht + total_tax)
 
         # Transaction : tout est validé à la sortie du bloc, ou annulé en cas d'erreur
         with self.db.conn:
+            self.db.begin_write()
             invoice_number = self.generate_invoice_number()
 
             self.db.execute("""
@@ -128,7 +126,7 @@ class InvoiceEngine:
                    SUM(total_ttc) as total_issued,
                    SUM(CASE WHEN status='paid' THEN total_ttc ELSE 0 END) as total_paid
             FROM invoices
-            WHERE invoice_date >= date('now', ?) AND status != 'draft'
+            WHERE invoice_date >= date('now', 'localtime', ?) AND status != 'draft'
             GROUP BY day
             ORDER BY day
         """, (f'-{days} days',))
@@ -166,7 +164,9 @@ class InvoiceEngine:
     def get_overdue_invoices(self):
         today = datetime.now().strftime("%Y-%m-%d")
         return self.db.fetch_all("""
-            SELECT i.*, c.name as customer_name FROM invoices i
+            SELECT i.*, c.name as customer_name,
+                   i.total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id = i.id), 0) as remaining
+            FROM invoices i
             JOIN customers c ON i.customer_id = c.id
             WHERE i.due_date < ? AND i.status IN ('sent', 'partial')
         """, (today,))
@@ -232,210 +232,50 @@ class InvoiceEngine:
     def export_invoice_pdf(self, invoice_id: int, output_path: str = None):
         invoice = self.db.fetch_one("""
             SELECT i.*, c.name as customer_name, c.address, c.city, c.postal_code, c.country, c.email,
-                   u.full_name as creator_name
+                   c.tax_id as customer_tax_id
             FROM invoices i
             JOIN customers c ON i.customer_id = c.id
-            LEFT JOIN users u ON i.created_by = u.id
             WHERE i.id = ?
         """, (invoice_id,))
         if not invoice:
             raise ValueError("Facture introuvable")
 
-        lines = self.db.fetch_all("SELECT * FROM invoice_lines WHERE invoice_id = ?", (invoice_id,))
-
         if not output_path:
             os.makedirs(AtlasConfig.REPORTS_DIR, exist_ok=True)
             output_path = os.path.join(AtlasConfig.REPORTS_DIR, f"facture_{invoice['invoice_number']}.pdf")
-
-        doc = SimpleDocTemplate(output_path, pagesize=A4,
-                                rightMargin=72, leftMargin=72,
-                                topMargin=72, bottomMargin=72)
-        story = []
-        styles = getSampleStyleSheet()
-
-        title_style = ParagraphStyle(
-            'CustomTitle',
-            parent=styles['Heading1'],
-            fontSize=16,
-            alignment=1,
-            spaceAfter=20,
-            textColor=colors.HexColor("#0F172A")
-        )
-        section_style = ParagraphStyle(
-            'Section',
-            parent=styles['Heading2'],
-            fontSize=12,
-            textColor=colors.HexColor("#3F6FA8"),
-            spaceAfter=10
-        )
-        normal_style = ParagraphStyle(
-            'CustomNormal',
-            parent=styles['Normal'],
-            fontSize=10,
-            spaceAfter=6
-        )
-        signature_style = ParagraphStyle(
-            'Signature',
-            parent=styles['Normal'],
-            fontSize=10,
-            alignment=2,
-            spaceAfter=6
-        )
-
-        company_info = []
-        if AtlasConfig.settings.get('logo_path') and os.path.exists(AtlasConfig.settings['logo_path']):
-            try:
-                logo = RLImage(AtlasConfig.settings['logo_path'], width=1.5*inch, height=0.75*inch)
-                company_info.append(logo)
-            except:
-                company_info.append(Paragraph("", normal_style))
-        else:
-            company_info.append(Paragraph("", normal_style))
-
-        company_text = f"""
-        <b>{AtlasConfig.settings['company_name']}</b><br/>
-        {AtlasConfig.settings.get('company_address', '')}<br/>
-        Tél: {AtlasConfig.settings.get('company_phone', '')}<br/>
-        Email: {AtlasConfig.settings.get('company_email', '')}<br/>
-        N° fiscal: {AtlasConfig.settings.get('company_tax_id', '')}
-        """
-        company_info.append(Paragraph(company_text, normal_style))
-
-        header_table = Table([company_info], colWidths=[150, 350])
-        header_table.setStyle(TableStyle([
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('ALIGN', (0,0), (0,0), 'LEFT'),
-            ('ALIGN', (1,0), (1,0), 'RIGHT'),
-        ]))
-        story.append(header_table)
-        story.append(Spacer(1, 12))
-
-        story.append(Paragraph(f"FACTURE N° {invoice['invoice_number']}", title_style))
-        story.append(Spacer(1, 12))
-
-        # Texte blanc : le style de section est du même bleu que le fond de l'en-tête
-        header_style = ParagraphStyle('ClientHeader', parent=section_style, textColor=colors.white, spaceAfter=0)
-        client_date_data = [
-            [Paragraph("<b>Client</b>", header_style),
-             Paragraph("<b>Détails</b>", header_style)],
-            [f"{invoice['customer_name']}",
-             f"Date: {invoice['invoice_date']}"],
-            [f"{invoice['address'] or ''}",
-             f"Échéance: {invoice['due_date']}"],
-            [f"{invoice['postal_code'] or ''} {invoice['city'] or ''}",
-             f"Créée par: {invoice['creator_name'] or 'Inconnu'}"],
-            [f"{invoice['country'] or ''}", ""],
-            [f"Email: {invoice['email'] or ''}", ""]
-        ]
-        client_table = Table(client_date_data, colWidths=[250, 250])
-        client_table.setStyle(TableStyle([
-            ('BOX', (0,0), (-1,-1), 1, colors.black),
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#3F6FA8")),
-            ('TEXTCOLOR', (0,0), (-1,0), colors.whitesmoke),
-            ('VALIGN', (0,0), (-1,-1), 'TOP'),
-            ('PADDING', (0,0), (-1,-1), 8),
-            ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
-        ]))
-        story.append(client_table)
-        story.append(Spacer(1, 12))
-
-        story.append(Paragraph("DÉTAILS", section_style))
-
-        data = [["Description", "Qté", "Prix unitaire", "TVA %", "Total HT"]]
-        for line in lines:
-            data.append([
-                line['description'],
-                str(line['quantity']),
-                f"{line['unit_price']:.2f} {AtlasConfig.settings['currency']}",
-                f"{line['tax_rate']}%",
-                f"{line['total_ht']:.2f} {AtlasConfig.settings['currency']}"
-            ])
-
-        if len(data) < 10:
-            for _ in range(10 - len(data)):
-                data.append(["", "", "", "", ""])
-
-        table = Table(data, colWidths=[200, 50, 80, 50, 80])
-        table.setStyle(TableStyle([
-            ('BACKGROUND', (0,0), (-1,0), colors.HexColor("#3F6FA8")),
-            ('TEXTCOLOR', (0,0), (-1,0), colors.whitesmoke),
-            ('ALIGN', (0,0), (-1,-1), 'CENTER'),
-            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-            ('FONTNAME', (0,0), (-1,0), 'Helvetica-Bold'),
-            ('FONTSIZE', (0,0), (-1,0), 10),
-            ('BOTTOMPADDING', (0,0), (-1,0), 8),
-            ('BACKGROUND', (0,1), (-1,-1), colors.HexColor("#F9FAFB")),
-            ('GRID', (0,0), (-1,-1), 1, colors.black),
-            ('PADDING', (0,0), (-1,-1), 6),
-        ]))
-        story.append(table)
-        story.append(Spacer(1, 12))
-
-        total_data = [
-            ["", "", "Total HT:", f"{invoice['total_ht']:.2f} {AtlasConfig.settings['currency']}"],
-            ["", "", "TVA:", f"{invoice['total_tax']:.2f} {AtlasConfig.settings['currency']}"],
-            ["", "", "Total TTC:", f"{invoice['total_ttc']:.2f} {AtlasConfig.settings['currency']}"]
-        ]
-        total_table = Table(total_data, colWidths=[150, 100, 100, 110])  # même largeur que les lignes
-        total_table.setStyle(TableStyle([
-            ('ALIGN', (2,0), (2,-1), 'RIGHT'),
-            ('ALIGN', (3,0), (3,-1), 'RIGHT'),
-            ('FONTNAME', (2,0), (2,-1), 'Helvetica-Bold'),
-            ('FONTNAME', (3,0), (3,-1), 'Helvetica-Bold'),
-            ('LINEABOVE', (2,-1), (3,-1), 1, colors.black),
-            ('PADDING', (2,0), (3,-1), 6),
-        ]))
-        story.append(total_table)
-        story.append(Spacer(1, 12))
-
-        signature_data = [
-            ["", ""],
-            ["Signature du client", "Cachet et signature du vendeur"],
-            ["", ""],
-            ["", f"({invoice['creator_name'] or 'Agent'})"]
-        ]
-        signature_table = Table(signature_data, colWidths=[250, 250])
-        signature_table.setStyle(TableStyle([
-            ('LINEABOVE', (0,1), (0,1), 1, colors.black),
-            ('LINEABOVE', (1,1), (1,1), 1, colors.black),
-            ('ALIGN', (0,1), (0,1), 'CENTER'),
-            ('ALIGN', (1,1), (1,1), 'CENTER'),
-            ('VALIGN', (0,1), (1,1), 'BOTTOM'),
-        ]))
-        story.append(signature_table)
-        story.append(Spacer(1, 6))
-
-        if invoice['notes']:
-            story.append(Paragraph(f"Commentaires: {invoice['notes']}", normal_style))
-
-        story.append(Spacer(1, 30))
-        footer_text = "Document généré automatiquement par Dataikos Atlas – Merci de votre confiance."
-        story.append(Paragraph(footer_text, ParagraphStyle('Footer', parent=styles['Normal'], fontSize=8, textColor=colors.grey, alignment=1)))
-
-        doc.build(story)
+        build_invoice(invoice,
+                      self.db.fetch_all("SELECT * FROM invoice_lines WHERE invoice_id = ? ORDER BY id", (invoice_id,)),
+                      self.db.fetch_all("SELECT * FROM payments WHERE invoice_id = ? ORDER BY payment_date, id", (invoice_id,)),
+                      output_path)
         self.app.log_action("invoice_export_pdf", f"Facture {invoice['invoice_number']} exportée")
         return output_path
 
     def client_score(self, customer_id: int) -> float:
-        invoices = self.db.fetch_all("SELECT * FROM invoices WHERE customer_id=? AND status!='draft'", (customer_id,))
+        """Note sur 100 : ponctualité (50), poids dans les ventes (30), ancienneté (20).
+
+        Une facture est ponctuelle si son dernier paiement date au plus tard de l'échéance.
+        Une facture encore ouverte et non échue ne dit rien : elle ne compte pas.
+        """
+        invoices = self.db.fetch_all("""
+            SELECT i.*, (SELECT MAX(payment_date) FROM payments WHERE invoice_id = i.id) AS last_payment
+            FROM invoices i WHERE customer_id = ? AND status != 'draft'
+        """, (customer_id,))
         if not invoices:
             return 50
-        total_paid_on_time = 0
-        total_invoices = 0
-        for inv in invoices:
-            if inv['status'] == 'paid':
-                total_paid_on_time += 1
-            total_invoices += 1
-        reliability = (total_paid_on_time / total_invoices) * 100 if total_invoices else 50
-        total_spent = sum(i['total_ttc'] for i in invoices)
-        volume_score = min(30, total_spent / 1000)
-        first_inv = self.db.fetch_one("SELECT MIN(invoice_date) as first FROM invoices WHERE customer_id=?", (customer_id,))
-        if first_inv and first_inv['first']:
-            days_active = (datetime.now() - datetime.strptime(first_inv['first'], "%Y-%m-%d")).days
-            tenure_score = min(20, days_active / 30)
-        else:
-            tenure_score = 0
-        return min(100, reliability * 0.5 + volume_score + tenure_score)
+        today = datetime.now().strftime("%Y-%m-%d")
+        judged = [i for i in invoices if i['status'] == 'paid' or i['due_date'] < today]
+        on_time = [i for i in judged if i['status'] == 'paid' and (i['last_payment'] or i['due_date']) <= i['due_date']]
+        reliability = len(on_time) / len(judged) * 50 if judged else 25
+
+        # Relatif au meilleur client, donc valable dans toutes les monnaies
+        best = self.db.fetch_one("""
+            SELECT MAX(total) AS best FROM (SELECT SUM(total_ttc) AS total FROM invoices
+                                            WHERE status != 'draft' GROUP BY customer_id)
+        """)['best'] or 1
+        volume = 30 * sum(i['total_ttc'] for i in invoices) / best
+        first = min(i['invoice_date'] for i in invoices)
+        tenure = min(20, max(0, (datetime.now() - datetime.strptime(first, "%Y-%m-%d")).days) / 30)
+        return min(100, reliability + volume + tenure)
 
     def unpaid_severity(self, invoice_id: int) -> str:
         inv = self.db.fetch_one("SELECT due_date, total_ttc FROM invoices WHERE id=?", (invoice_id,))
@@ -454,29 +294,55 @@ class InvoiceEngine:
         else:
             return "Critique"
 
+    def daily_sales_average(self) -> float:
+        """Ventes TTC par jour sur 90 jours, ou depuis la première vente si l'activité est plus récente."""
+        row = self.db.fetch_one("""
+            SELECT SUM(total_ttc) AS total, julianday('now', 'localtime', 'start of day') - julianday(MIN(invoice_date)) + 1 AS days
+            FROM invoices WHERE status != 'draft' AND invoice_date > date('now', 'localtime', '-90 days')
+              AND invoice_date <= date('now', 'localtime')
+        """)
+        if not row['total']:
+            return 0.0
+        older = self.db.fetch_one("SELECT 1 FROM invoices WHERE status != 'draft' "
+                                  "AND invoice_date <= date('now', 'localtime', '-90 days') LIMIT 1")
+        return row['total'] / (90 if older else row['days'])
+
+    def payment_delay(self) -> int:
+        """Jours entre la facture et l'argent reçu, en moyenne pondérée sur 6 mois ; sinon le délai des réglages."""
+        delay = self.db.fetch_one("""
+            SELECT SUM(p.amount * MAX(0, julianday(p.payment_date) - julianday(i.invoice_date))) / SUM(p.amount) AS days
+            FROM payments p JOIN invoices i ON i.id = p.invoice_id
+            WHERE p.payment_date > date('now', 'localtime', '-180 days')
+        """)['days']
+        return round(delay) if delay is not None else int(AtlasConfig.settings.get("payment_terms", 30))
+
     def cash_flow_projection(self, months: int = 3) -> pd.DataFrame:
+        """Encaissements attendus par mois.
+
+        due : reste dû des factures émises (les retards sont comptés dans le premier mois)
+        estimated : ventes futures, 80 % de la moyenne des 90 derniers jours, encaissées après le délai de paiement
+        """
         today = datetime.now()
-        dates = [today + timedelta(days=30*i) for i in range(months)]
-        inflows = [0.0] * months
-        for i, month_date in enumerate(dates):
-            start = month_date.replace(day=1)
-            if i == months-1:
-                end = (start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
-            else:
-                end = (dates[i+1].replace(day=1) - timedelta(days=1))
-            due_invoices = self.db.fetch_all("""
-                SELECT SUM(total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id=id),0)) as due
-                FROM invoices
-                WHERE due_date BETWEEN ? AND ? AND status IN ('sent','partial')
-            """, (start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")))
-            inflows[i] = due_invoices[0]['due'] or 0.0
-        avg_sales = self.db.fetch_one("SELECT AVG(monthly) FROM (SELECT SUM(total_ttc) as monthly FROM invoices WHERE invoice_date >= date('now', '-3 months') GROUP BY strftime('%Y-%m', invoice_date))")[0] or 0
+        labels = []
         for i in range(months):
-            inflows[i] += avg_sales * 0.8
-        df = pd.DataFrame({
-            "month": [d.strftime("%Y-%m") for d in dates],
-            "inflow": inflows
-        })
+            index = today.year * 12 + today.month - 1 + i
+            labels.append(f"{index // 12}-{index % 12 + 1:02d}")
+        due, estimated = dict.fromkeys(labels, 0.0), dict.fromkeys(labels, 0.0)
+        for row in self.db.fetch_all("""
+            SELECT strftime('%Y-%m', due_date) AS month,
+                   SUM(total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id = invoices.id), 0)) AS due
+            FROM invoices WHERE status IN ('sent', 'partial') GROUP BY month
+        """):
+            month = max(row['month'], labels[0])
+            if month in due:
+                due[month] += row['due'] or 0.0
+        # Jour par jour à partir de demain : les ventes passées sont déjà dans « due »
+        daily, received = self.daily_sales_average() * 0.8, today + timedelta(days=1 + self.payment_delay())
+        while (month := received.strftime("%Y-%m")) <= labels[-1]:
+            estimated[month] += daily
+            received += timedelta(days=1)
+        df = pd.DataFrame({"month": labels, "due": list(due.values()), "estimated": list(estimated.values())})
+        df["inflow"] = df["due"] + df["estimated"]
         return df
 
     def comparative_analytics(self, period1: str, period2: str) -> Dict:
@@ -494,10 +360,21 @@ class PaymentEngine:
 
     def record_payment(self, invoice_id: int, amount: float, method: str, reference: str = "", notes: str = ""):
         # Le paiement et le statut de la facture sont enregistrés ensemble, ou pas du tout
+        if not math.isfinite(amount) or amount <= 0:
+            raise ValueError("Le montant doit être supérieur à zéro")
         with self.db.conn:
+            self.db.begin_write()
+            invoice = self.db.fetch_one("""
+                SELECT total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id = invoices.id), 0) AS remaining
+                FROM invoices WHERE id = ?
+            """, (invoice_id,))
+            if not invoice:
+                raise ValueError("Facture introuvable")
+            if amount > invoice['remaining'] + 0.01:
+                raise ValueError(f"Le montant dépasse le reste à payer ({format_money(invoice['remaining'])})")
             self.db.execute("""
                 INSERT INTO payments (invoice_id, payment_date, amount, method, reference, notes)
-                VALUES (?, date('now'), ?, ?, ?, ?)
+                VALUES (?, date('now', 'localtime'), ?, ?, ?, ?)
             """, (invoice_id, amount, method, reference, notes))
             self.update_invoice_status(invoice_id)
         self.app.log_action("payment_recorded", f"Facture {invoice_id} - {amount}")

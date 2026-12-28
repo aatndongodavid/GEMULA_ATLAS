@@ -8,7 +8,7 @@ import os
 import sys
 import csv
 import json
-import hashlib
+
 import sqlite3
 import threading
 import webbrowser
@@ -45,6 +45,7 @@ from reportlab.pdfbase.ttfonts  import TTFont
 
 from config      import AtlasConfig
 from database    import AtlasDatabase
+from utils.security import verify_password
 from core.stock          import StockEngine
 from core.invoice_payment import InvoiceEngine, PaymentEngine
 from core.metrics         import BusinessMetricsEngine
@@ -55,7 +56,7 @@ class LoginWindow(ctk.CTkToplevel):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        self.title("Connexion - Dataikos Atlas")
+        self.title("Connexion - Gemula Atlas")
         self.geometry("400x300")
         self.resizable(False, False)
         self.transient(app)
@@ -72,7 +73,7 @@ class LoginWindow(ctk.CTkToplevel):
         frame = ctk.CTkFrame(self, fg_color=AtlasConfig.COLORS["card"], corner_radius=14)
         frame.pack(expand=True, fill="both", padx=20, pady=20)
 
-        ctk.CTkLabel(frame, text="Connexion à Dataikos Atlas", font=ctk.CTkFont(size=18, weight="bold"), text_color=AtlasConfig.COLORS["sidebar"]).pack(pady=20)
+        ctk.CTkLabel(frame, text="Connexion à Gemula Atlas", font=ctk.CTkFont(size=18, weight="bold"), text_color=AtlasConfig.COLORS["sidebar"]).pack(pady=20)
 
         ctk.CTkLabel(frame, text="Nom d'utilisateur:").pack(pady=(10,0))
         self.username_entry = ctk.CTkEntry(frame, width=200)
@@ -91,14 +92,13 @@ class LoginWindow(ctk.CTkToplevel):
     def login(self):
         username = self.username_entry.get()
         password = self.password_entry.get()
-        password_hash = hashlib.sha256(password.encode()).hexdigest()
 
         user = self.app.db.fetch_one(
-            "SELECT id, username, full_name, role, active FROM users WHERE username = ? AND password_hash = ?",
-            (username, password_hash)
+            "SELECT id, username, full_name, role, active, password_hash FROM users WHERE username = ?",
+            (username,)
         )
-        if user and user['active']:
-            self.app.current_user = dict(user)
+        if user and user['active'] and verify_password(password, user['password_hash']):
+            self.app.current_user = {k: user[k] for k in user.keys() if k != 'password_hash'}
             self.app.db.execute("UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?", (user['id'],))
             self.app.db.commit()
             self.destroy()

@@ -5,22 +5,27 @@ Classe AtlasDatabase : connexion SQLite, création des tables,
 opérations CRUD bas niveau.
 """
 from __future__ import annotations
-import hashlib
+
 import sqlite3
-from typing import Optional, List
+from typing import List, Optional
 
 from config import AtlasConfig
+from utils.security import hash_password, verify_password
+
 
 class AtlasDatabase:
-    def __init__(self):
+    def __init__(self, prepare: bool = True):
+        """`prepare=False` : simple connexion à une base déjà préparée (une par requête web)."""
         self.conn = None
         self.cursor = None
         self.connect()
-        self.create_tables()
-        self.create_default_admin()
+        if prepare:
+            self.create_tables()
+            self.migrate()
+            self.create_default_admin()
 
     def connect(self):
-        self.conn = sqlite3.connect(AtlasConfig.DB_FILE, check_same_thread=False)
+        self.conn = sqlite3.connect(AtlasConfig.DB_FILE, check_same_thread=False, timeout=10)
         self.conn.row_factory = sqlite3.Row
         self.cursor = self.conn.cursor()
 
@@ -31,6 +36,11 @@ class AtlasDatabase:
     def commit(self):
         if self.conn:
             self.conn.commit()
+
+    def begin_write(self):
+        """Prend le verrou d'écriture avant les lectures dont dépend l'écriture (stock, reste dû, numéro)."""
+        if not self.conn.in_transaction:
+            self.conn.execute("BEGIN IMMEDIATE")
 
     def execute(self, query: str, params: tuple = ()):
         try:
@@ -193,12 +203,31 @@ class AtlasDatabase:
 
         self.commit()
 
+    def migrate(self):
+        """Ajouts de la v4, sans effet si la base est déjà à jour."""
+        columns = {row['name'] for row in self.fetch_all("PRAGMA table_info(users)")}
+        if 'must_change_password' not in columns:
+            self.execute("ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT 0")
+            # Le mot de passe d'usine « admin » ne doit pas survivre à la première connexion
+            for user in self.fetch_all("SELECT id, password_hash FROM users"):
+                if verify_password("admin", user['password_hash']):
+                    self.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (user['id'],))
+        self.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                expires_at TIMESTAMP NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id)
+            )
+        """)
+        self.commit()
+
     def create_default_admin(self):
         count = self.fetch_one("SELECT COUNT(*) as cnt FROM users")
         if count['cnt'] == 0:
-            password_hash = hashlib.sha256("admin".encode()).hexdigest()
+            password_hash = hash_password("admin")
             self.execute(
-                "INSERT INTO users (username, password_hash, full_name, role, active) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO users (username, password_hash, full_name, role, active, must_change_password) VALUES (?, ?, ?, ?, ?, 1)",
                 ("admin", password_hash, "Administrateur", "admin", 1)
             )
             self.commit()

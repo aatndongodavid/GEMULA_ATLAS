@@ -4,6 +4,7 @@ core/intelligence.py
 Moteurs d'intelligence et de narration automatique.
 """
 from __future__ import annotations
+import re
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 import numpy as np
@@ -11,6 +12,7 @@ import pandas as pd
 
 from config   import AtlasConfig
 from database import AtlasDatabase
+from core.formatting import format_money
 from core.metrics        import BusinessMetricsEngine
 from core.analytics      import AtlasTimeSeriesAnalyzer
 from core.invoice_payment import InvoiceEngine, PaymentEngine
@@ -30,11 +32,13 @@ class AtlasNarrativeEngine:
 
         parts = []
         if revenue > 0:
-            parts.append(f"Au cours des 30 derniers jours, le chiffre d'affaires s'élève à {revenue:.2f} {AtlasConfig.settings['currency']}.")
+            parts.append(f"Au cours des 30 derniers jours, les ventes s'élèvent à {format_money(revenue)} TTC.")
         else:
             parts.append("Aucune vente n'a été enregistrée sur les 30 derniers jours.")
 
-        if growth > 10:
+        if not metrics.has_previous_period():
+            parts.append("Pas encore de période précédente à laquelle se comparer.")
+        elif growth > 10:
             parts.append(f"La croissance est remarquable, avec une augmentation de {growth:.1f}% par rapport à la période précédente, témoignant d'une dynamique commerciale positive.")
         elif growth > 0:
             parts.append(f"La croissance modérée de {growth:.1f}% indique une progression stable.")
@@ -52,7 +56,8 @@ class AtlasNarrativeEngine:
 
         parts.append(f"Le score de santé global de l'entreprise est de {health}/100, ce qui indique une situation {'excellente' if health>=80 else 'solide' if health>=60 else 'précaire' if health>=40 else 'critique'}.")
 
-        return " ".join(parts)
+        text = " ".join(parts)
+        return re.sub(r"(\d)\.(\d)%", "\\1,\\2\u00a0%", text)
 
     def stock_summary(self, days=30) -> str:
         stock_engine = self.app.stock_engine
@@ -82,15 +87,15 @@ class AtlasNarrativeEngine:
 
         text = f"Sur les {period} à venir, le modèle prévoit une {trend} des ventes. "
         if trend == "hausse":
-            text += f"Les prévisions indiquent une augmentation de {change_pct:.1f}% par rapport à la période précédente, avec un montant journalier moyen estimé à {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
+            text += f"Les prévisions indiquent une augmentation de {change_pct:.1f}% par rapport à la période précédente, avec un montant journalier moyen estimé à {format_money(avg_forecast)}. "
         elif trend == "baisse":
-            text += f"Une diminution de {abs(change_pct):.1f}% est anticipée, avec un montant journalier moyen de {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
+            text += f"Une diminution de {abs(change_pct):.1f}% est anticipée, avec un montant journalier moyen de {format_money(avg_forecast)}. "
         else:
-            text += f"Le niveau d'activité resterait stable autour de {avg_forecast:.2f} {AtlasConfig.settings['currency']}. "
+            text += f"Le niveau d'activité resterait stable autour de {format_money(avg_forecast)}. "
 
         lower_avg = np.mean(conf_int[:,0])
         upper_avg = np.mean(conf_int[:,1])
-        text += f"L'intervalle de confiance à 95% s'étend de {lower_avg:.2f} à {upper_avg:.2f} {AtlasConfig.settings['currency']}, reflétant une incertitude {'modérée' if (upper_avg-lower_avg)/avg_forecast < 0.5 else 'élevée'}."
+        text += f"L'intervalle de confiance à 95% s'étend de {lower_avg:.2f} à {format_money(upper_avg)}, reflétant une incertitude {'modérée' if (upper_avg-lower_avg)/avg_forecast < 0.5 else 'élevée'}."
 
         return text
 
@@ -116,10 +121,10 @@ class AtlasIntelligenceEngine:
         for i in range(1, 4):
             start = (datetime.now() - timedelta(days=30*i)).strftime("%Y-%m-%d")
             end = (datetime.now() - timedelta(days=30*(i-1))).strftime("%Y-%m-%d")
-            row = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date BETWEEN ? AND ? AND status != 'draft'", (start, end))
+            row = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date > ? AND invoice_date <= ? AND status != 'draft'", (start, end))
             months.append(row['total'] or 0.0)
-        if len(months) == 3 and months[0] > months[1] > months[2]:
-            return "📉 Croissance en baisse depuis 3 mois. Analysez les causes."
+        if len(months) == 3 and months[0] < months[1] < months[2]:
+            return "📉 Ventes en baisse depuis 3 mois. Analysez les causes."
         return None
 
     def check_stock_reorder(self):
@@ -131,28 +136,29 @@ class AtlasIntelligenceEngine:
             return f"📦 Réapprovisionnement nécessaire : {products}"
         return None
 
+    def _margin_rate(self, start: int, end: int):
+        """Marge en % du prix réellement facturé, remises comprises, sur les articles dont le coût est connu."""
+        row = self.db.fetch_one("""
+            SELECT SUM(il.total_ht) AS sales, SUM(il.quantity * p.cost_price) AS cost
+            FROM invoice_lines il
+            JOIN products p ON il.product_id = p.id
+            JOIN invoices i ON il.invoice_id = i.id
+            WHERE i.status != 'draft' AND p.cost_price > 0
+              AND i.invoice_date > date('now', 'localtime', ?) AND i.invoice_date <= date('now', 'localtime', ?)
+        """, (f"-{start} days", f"-{end} days"))
+        return (row['sales'] - row['cost']) / row['sales'] * 100 if row['sales'] else None
+
     def check_margin_decline(self):
-        avg_margin_now = self.db.fetch_one("""
-            SELECT AVG(il.unit_price - p.cost_price) as margin
-            FROM invoice_lines il
-            JOIN products p ON il.product_id = p.id
-            JOIN invoices i ON il.invoice_id = i.id
-            WHERE i.invoice_date >= date('now', '-30 days')
-        """)['margin'] or 0
-        avg_margin_before = self.db.fetch_one("""
-            SELECT AVG(il.unit_price - p.cost_price) as margin
-            FROM invoice_lines il
-            JOIN products p ON il.product_id = p.id
-            JOIN invoices i ON il.invoice_id = i.id
-            WHERE i.invoice_date BETWEEN date('now', '-60 days') AND date('now', '-31 days')
-        """)['margin'] or 0
-        if avg_margin_before > 0 and avg_margin_now < avg_margin_before * 0.9:
-            return f"⚠️ Marge en baisse de {((avg_margin_before-avg_margin_now)/avg_margin_before*100):.1f}%"
+        now, before = self._margin_rate(30, 0), self._margin_rate(60, 30)
+        if now is not None and before is not None and before > 0 and now < before * 0.9:
+            return f"⚠️ Marge en baisse : {now:.1f} % des ventes sur 30 jours, contre {before:.1f} % avant.".replace(".", ",", 2)
         return None
 
     def check_seasonality_campaign(self):
-        last_7d = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date >= date('now', '-7 days')")['total'] or 0
-        prev_7d = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date BETWEEN date('now', '-14 days') AND date('now', '-8 days')")['total'] or 0
+        last_7d, prev_7d = (self.db.fetch_one("""
+            SELECT SUM(total_ttc) AS total FROM invoices WHERE status != 'draft'
+              AND invoice_date > date('now', 'localtime', ?) AND invoice_date <= date('now', 'localtime', ?)
+        """, period)['total'] or 0 for period in (("-7 days", "-0 days"), ("-14 days", "-7 days")))
         if prev_7d > 0 and last_7d > prev_7d * 1.5:
             return f"🔥 Forte hausse des ventes cette semaine (+{((last_7d-prev_7d)/prev_7d*100):.0f}%). Campagne marketing ?"
         return None
@@ -161,15 +167,15 @@ class AtlasIntelligenceEngine:
         overdue = self.app.invoice_engine.get_overdue_invoices()
         if overdue:
             count = len(overdue)
-            total_due = sum(inv['total_ttc'] for inv in overdue)
-            return f"⚠️ {count} facture(s) en retard pour un total de {total_due:.2f} {AtlasConfig.settings['currency']}. Relance conseillée."
+            total_due = sum(inv['remaining'] for inv in overdue)
+            return f"⚠️ {count} facture(s) en retard pour un total de {format_money(total_due)}. Relance conseillée."
         return None
 
     def check_anomaly(self):
         rows = self.db.fetch_all("""
             SELECT invoice_date, SUM(total_ttc) as revenue
             FROM invoices
-            WHERE invoice_date >= date('now', '-60 days') AND status != 'draft'
+            WHERE invoice_date >= date('now', 'localtime', '-60 days') AND status != 'draft'
             GROUP BY invoice_date
             ORDER BY invoice_date
         """)
@@ -179,21 +185,23 @@ class AtlasIntelligenceEngine:
         df['date'] = pd.to_datetime(df['date'])
         df.set_index('date', inplace=True)
         df = df.asfreq('D').fillna(0)
-        rolling_mean = df['revenue'].rolling(window=7, min_periods=4).mean()
-        rolling_std = df['revenue'].rolling(window=7, min_periods=4).std()
+        # Décalé d'un jour : la dernière vente ne doit pas entrer dans la moyenne à laquelle on la compare
+        rolling_mean = df['revenue'].rolling(window=7, min_periods=4).mean().shift(1)
+        rolling_std = df['revenue'].rolling(window=7, min_periods=4).std().shift(1)
         latest = df['revenue'].iloc[-1]
         if len(rolling_mean) > 0:
             mean = rolling_mean.iloc[-1]
             std = rolling_std.iloc[-1]
             if std > 0 and (latest > mean + 3*std or latest < mean - 3*std):
-                return f"🚨 Anomalie détectée : vente du {df.index[-1].strftime('%d/%m')} à {latest:.0f} {AtlasConfig.settings['currency']} (moyenne {mean:.0f} {AtlasConfig.settings['currency']})."
+                return f"🚨 Anomalie détectée : vente du {df.index[-1].strftime('%d/%m')} à {format_money(latest)} (moyenne {format_money(mean)})."
         return None
 
     def check_cashflow_risk(self):
-        avg_monthly = self.db.fetch_one("SELECT AVG(monthly) FROM (SELECT SUM(total_ttc) as monthly FROM invoices WHERE invoice_date >= date('now', '-3 months') GROUP BY strftime('%Y-%m', invoice_date))")[0] or 1
-        unpaid = self.db.fetch_one("SELECT SUM(total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id=invoices.id),0)) as due FROM invoices WHERE status IN ('sent','partial')")['due'] or 0
+        avg_monthly = InvoiceEngine(self.db, self.app).daily_sales_average() * 30 or 1
+        unpaid = self.db.fetch_one("SELECT SUM(total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id=invoices.id),0)) as due FROM invoices WHERE status IN ('sent','partial') AND due_date < date('now','localtime')")['due'] or 0
+        # Seuls les retards comptent : une facture pas encore échue n'est pas un risque
         if unpaid > 0.3 * avg_monthly:
-            return f"⚠️ Risque de trésorerie : {unpaid:.0f} {AtlasConfig.settings['currency']} de factures impayées (>{0.3*avg_monthly:.0f} {AtlasConfig.settings['currency']})."
+            return f"⚠️ Risque de trésorerie : {format_money(unpaid)} de factures en retard, soit plus de 30 % d'un mois de ventes."
         return None
 
     def generate_daily_insight(self) -> str:
@@ -207,7 +215,7 @@ class AtlasIntelligenceEngine:
         sales_30d = self.db.fetch_one("""
             SELECT SUM(quantity) as qty FROM invoice_lines il
             JOIN invoices i ON il.invoice_id = i.id
-            WHERE il.product_id=? AND i.invoice_date >= date('now', '-30 days')
+            WHERE il.product_id=? AND i.invoice_date > date('now', 'localtime', '-30 days')
         """, (product_id,))['qty'] or 0
         avg_daily = sales_30d / 30
         lead_time = 7

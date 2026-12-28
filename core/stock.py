@@ -27,13 +27,26 @@ class StockEngine:
 
     def add_movement(self, product_id: int, movement_type: str, quantity: int,
                      unit_price: float = None, reason: str = "", reference: str = "", user_id: int = None):
-        if quantity <= 0:
+        movement_type = movement_type.lower()
+        # Un inventaire peut ramener le stock à zéro ; une entrée ou une sortie est toujours positive
+        if quantity < 0 or (quantity == 0 and movement_type != 'adjustment'):
             raise ValueError("La quantité doit être positive")
+        self.db.begin_write()
+        try:
+            new_stock = self._apply_movement(product_id, movement_type, quantity, unit_price, reason, reference, user_id)
+            self.db.commit()
+        except Exception:
+            self.db.conn.rollback()
+            raise
+
+        self.app.log_action("stock_movement", f"Produit {product_id} - {movement_type} - {quantity}")
+        return new_stock
+
+    def _apply_movement(self, product_id, movement_type, quantity, unit_price, reason, reference, user_id):
         product = self.db.fetch_one("SELECT * FROM products WHERE id = ?", (product_id,))
         if not product:
             raise ValueError("Produit introuvable")
 
-        movement_type = movement_type.lower()
         if movement_type not in ('in', 'out', 'adjustment'):
             raise ValueError("Type de mouvement invalide")
 
@@ -53,9 +66,6 @@ class StockEngine:
 
         self.db.execute("UPDATE products SET current_stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (new_stock, product_id))
-        self.db.commit()
-
-        self.app.log_action("stock_movement", f"Produit {product_id} - {movement_type} - {quantity}")
         return new_stock
 
     def get_movements(self, product_id: Optional[int] = None, days: int = 30):
@@ -80,7 +90,6 @@ class StockEngine:
         return rows
 
     def get_low_stock_products(self):
-        threshold = AtlasConfig.settings.get("stock_alert_threshold", 10)
         return self.db.fetch_all("SELECT * FROM products WHERE current_stock <= min_stock AND min_stock > 0 AND active = 1")
 
     def get_top_margin_products(self, limit=5):
@@ -95,11 +104,11 @@ class StockEngine:
     def get_slow_moving_products(self, days=90):
         return self.db.fetch_all("""
             SELECT p.* FROM products p
-            LEFT JOIN stock_movements sm ON p.id = sm.product_id
-            WHERE p.active = 1
+            LEFT JOIN stock_movements sm ON p.id = sm.product_id AND sm.movement_type = 'out'
+            WHERE p.active = 1 AND p.created_at < date('now', ?)
             GROUP BY p.id
             HAVING MAX(sm.created_at) < date('now', ?) OR MAX(sm.created_at) IS NULL
-        """, (f'-{days} days',))
+        """, (f'-{days} days', f'-{days} days'))
 
     def product_performance_score(self, product_id: int) -> float:
         prod = self.db.fetch_one("SELECT * FROM products WHERE id=?", (product_id,))
@@ -112,7 +121,7 @@ class StockEngine:
         sales_qty = self.db.fetch_one("""
             SELECT SUM(quantity) as qty FROM invoice_lines il
             JOIN invoices i ON il.invoice_id = i.id
-            WHERE il.product_id=? AND i.invoice_date >= date('now', '-90 days')
+            WHERE il.product_id=? AND i.invoice_date > date('now', 'localtime', '-90 days')
         """, (product_id,))
         sold = sales_qty['qty'] or 0
         avg_stock = prod['current_stock'] or 1
@@ -121,16 +130,17 @@ class StockEngine:
         last_month = self.db.fetch_one("""
             SELECT SUM(quantity) as qty FROM invoice_lines il
             JOIN invoices i ON il.invoice_id = i.id
-            WHERE il.product_id=? AND i.invoice_date >= date('now', '-30 days')
+            WHERE il.product_id=? AND i.invoice_date > date('now', 'localtime', '-30 days')
         """, (product_id,))['qty'] or 0
         prev_month = self.db.fetch_one("""
             SELECT SUM(quantity) as qty FROM invoice_lines il
             JOIN invoices i ON il.invoice_id = i.id
-            WHERE il.product_id=? AND i.invoice_date BETWEEN date('now', '-60 days') AND date('now', '-31 days')
+            WHERE il.product_id=? AND i.invoice_date > date('now', 'localtime', '-60 days')
+              AND i.invoice_date <= date('now', 'localtime', '-30 days')
         """, (product_id,))['qty'] or 0
         if prev_month > 0:
             growth = (last_month - prev_month) / prev_month * 100
-            score += min(30, max(-30, growth) + 30)
+            score += 30 * min(1, max(0, (growth + 50) / 60))  # 25 à l'équilibre, 30 dès +10 %
         else:
             score += 15
         return min(100, max(0, score))
@@ -139,7 +149,7 @@ class StockEngine:
         return self.db.fetch_all("""
             SELECT p.* FROM products p
             LEFT JOIN invoice_lines il ON p.id = il.product_id
-            LEFT JOIN invoices i ON il.invoice_id = i.id AND i.invoice_date >= date('now', ?)
+            LEFT JOIN invoices i ON il.invoice_id = i.id AND i.invoice_date >= date('now', 'localtime', ?)
             WHERE i.id IS NULL AND p.active = 1
         """, (f'-{days} days',))
 

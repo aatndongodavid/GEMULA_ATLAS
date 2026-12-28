@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+# L'ancienne interface et les moteurs d'origine gardent leur mise en forme
+extend-exclude = ["gui", "core/stock.py", "core/invoice_payment.py", "core/metrics.py", "core/analytics.py", "core/intelligence.py", "tests/test_atlas.py", ".claude"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["B007", "B905"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::PendingDeprecationWarning"]

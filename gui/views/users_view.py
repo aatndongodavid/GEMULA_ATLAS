@@ -45,6 +45,7 @@ from reportlab.pdfbase.ttfonts  import TTFont
 
 from config      import AtlasConfig
 from database    import AtlasDatabase
+from utils.security import hash_password
 from core.stock          import StockEngine
 from core.invoice_payment import InvoiceEngine, PaymentEngine
 from core.metrics         import BusinessMetricsEngine
@@ -161,7 +162,7 @@ class AtlasUserManagementView(ctk.CTkFrame):
                 if not username or not password:
                     messagebox.showerror("Erreur", "Nom d'utilisateur et mot de passe obligatoires")
                     return
-                password_hash = hashlib.sha256(password.encode()).hexdigest()
+                password_hash = hash_password(password)
                 role = entries['role'].get()
                 self.app.db.execute("""
                     INSERT INTO users (username, password_hash, full_name, email, role, active)
@@ -237,8 +238,8 @@ class AtlasUserManagementView(ctk.CTkFrame):
         def save():
             try:
                 if password_entry.get():
-                    pwd_hash = hashlib.sha256(password_entry.get().encode()).hexdigest()
-                    self.app.db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (pwd_hash, user_id))
+                    pwd_hash = hash_password(password_entry.get())
+                    self.app.db.execute("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?", (pwd_hash, user_id))
 
                 self.app.db.execute("""
                     UPDATE users SET full_name = ?, email = ?, role = ?, active = ? WHERE id = ?

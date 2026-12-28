@@ -1,6 +1,11 @@
 from .entities import (
-    Product, Customer, Invoice, InvoiceLine,
-    Payment, StockMovement, User,
+    Customer,
+    Invoice,
+    InvoiceLine,
+    Payment,
+    Product,
+    StockMovement,
+    User,
 )
 
 __all__ = [
