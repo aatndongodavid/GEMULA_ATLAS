@@ -90,29 +90,33 @@ class BusinessMetricsEngine:
         return (total_unpaid / total_receivable) * 100
 
     def get_cash_flow_stability(self) -> float:
+        """Régularité des ventes sur les 6 derniers mois terminés (le mois en cours fausserait la mesure)."""
         rows = self.db.fetch_all("""
             SELECT strftime('%Y-%m', invoice_date) as month, SUM(total_ttc) as revenue
             FROM invoices
-            WHERE invoice_date >= date('now', '-6 months') AND status!='draft'
+            WHERE invoice_date >= date('now', 'localtime', 'start of month', '-6 months')
+              AND invoice_date < date('now', 'localtime', 'start of month') AND status!='draft'
             GROUP BY month
             ORDER BY month
         """)
-        if len(rows) < 3:
+        if not rows:
             return 50
-        revenues = [r['revenue'] or 0 for r in rows]
-        std = np.std(revenues)
-        mean = np.mean(revenues)
-        if mean == 0:
-            return 0
-        cv = std / mean
-        stability = max(0, 100 - cv * 100)
-        return min(100, stability)
+        revenue = {r['month']: r['revenue'] or 0 for r in rows}
+        now = datetime.now()
+        index = now.year * 12 + now.month - 1
+        months = [f"{i // 12}-{i % 12 + 1:02d}" for i in range(index - 6, index)]
+        first = self.db.fetch_one("SELECT MIN(invoice_date) AS day FROM invoices WHERE status != 'draft'")['day']
+        # Un mois sans vente compte pour zéro ; le mois d'ouverture, incomplet, est écarté
+        revenues = [revenue.get(m, 0) for m in months if first <= f"{m}-01"]
+        if len(revenues) < 3 or not sum(revenues):
+            return 50
+        return float(max(0, 100 - np.std(revenues) / np.mean(revenues) * 100))
 
     def get_sales_volatility(self) -> float:
         rows = self.db.fetch_all("""
             SELECT invoice_date, SUM(total_ttc) as revenue
             FROM invoices
-            WHERE invoice_date >= date('now', '-30 days') AND status!='draft'
+            WHERE invoice_date > date('now', 'localtime', '-30 days') AND status!='draft'
             GROUP BY invoice_date
         """)
         if len(rows) < 5:
@@ -127,24 +131,16 @@ class BusinessMetricsEngine:
         return 100 - volatility
 
     def get_business_health_score(self) -> int:
-        growth = self.get_growth_percentage()
-        growth_score = min(25, max(-25, growth) + 25)
-
-        inventory_stress = self.get_inventory_stress()
-        inventory_score = max(0, 100 - inventory_stress) * 0.15
-
-        unpaid_ratio = self.get_unpaid_ratio()
-        unpaid_score = max(0, 100 - unpaid_ratio) * 0.20
-
-        cash_flow = self.get_cash_flow_stability()
-        cash_score = cash_flow * 0.20
-
-        volatility = self.get_sales_volatility()
-        vol_score = volatility * 0.10
-
-        base = 20
-        total = growth_score + inventory_score + unpaid_score + cash_score + vol_score + base
-        return int(min(100, max(0, total)))
+        """Note sur 100 : évolution des ventes 35, impayés 20, régularité 20, stock 15, ventes au quotidien 10."""
+        # 0 point à -50 %, 29 à l'équilibre, 35 à partir de +10 %
+        growth = self.get_growth_percentage() if self.has_previous_period() else 0
+        return int(sum((
+            35 * min(1, max(0, (growth + 50) / 60)),
+            0.20 * max(0, 100 - self.get_unpaid_ratio()),
+            0.20 * self.get_cash_flow_stability(),
+            0.15 * max(0, 100 - self.get_inventory_stress()),
+            0.10 * self.get_sales_volatility(),
+        )))
 
 # ========================
 # NARRATIVE ENGINE (inchangé)

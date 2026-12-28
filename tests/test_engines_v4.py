@@ -5,12 +5,10 @@ from datetime import date, timedelta
 
 import pytest
 
-from config import AtlasConfig
 from core.formatting import format_money
 from core.intelligence import AtlasIntelligenceEngine
 from core.invoice_payment import InvoiceEngine, PaymentEngine
 from core.stock import StockEngine
-from database import AtlasDatabase
 from utils.security import hash_password, needs_rehash, verify_password
 
 
@@ -24,15 +22,6 @@ class App:
 
     def log_action(self, action, details=""):
         pass
-
-
-@pytest.fixture
-def app(tmp_path, monkeypatch):
-    monkeypatch.setattr(AtlasConfig, "DB_FILE", str(tmp_path / "t.db"))
-    monkeypatch.setattr(AtlasConfig, "settings", {**AtlasConfig.settings, "currency": "€", "payment_terms": 30})
-    db = AtlasDatabase()
-    yield App(db)
-    db.close()
 
 
 def day(offset: int) -> str:

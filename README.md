@@ -44,7 +44,7 @@ Atlas utilise Edge ou Chrome pour sa fenêtre, sinon votre navigateur habituel. 
 - **Factures** : création, acomptes, relance préparée pour WhatsApp ou l'e-mail, PDF, export CSV.
 - **Stock** : niveaux, seuils, entrées, sorties, inventaires, marges.
 - **Clients** : solde dû, plafond de crédit, fiabilité de paiement.
-- **Prévisions** : ventes attendues avec fourchette, test sur les 14 derniers jours, encaissements à venir, rapport PDF.
+- **Prévisions** : ventes attendues avec fourchette, fiabilité mesurée en rejouant jusqu’à 4 périodes passées, encaissements à venir, rapport PDF.
 - **Partout** : recherche avec `Ctrl K`, thèmes clair et sombre, quatre couleurs, menu latéral ou dock.
 
 ## Rôles

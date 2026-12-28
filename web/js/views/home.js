@@ -49,7 +49,7 @@ function kpis({ kpis: k, late_total: late, late_count: count }) {
   const [, word, tone] = HEALTH.find(([min]) => k.health >= min);
   const kpi = (label, value, note) => h('div', { class: 'kpi' }, h('span', { class: 'muted' }, label), h('b', null, value), h('div', { class: 'small muted' }, note));
   return h('section', { class: 'card kpis', 'aria-label': 'Chiffres clés' },
-    kpi('Chiffre d’affaires, 30 jours', money(k.month), k.growth === null ? 'Pas encore de période à comparer' : h('span', { class: k.growth >= 0 ? 'good' : 'bad' }, h('span', { class: 'row', style: 'gap:6px' }, icon(k.growth >= 0 ? 'trending-up' : 'trending-down'), `${percent(k.growth)} sur les 30 jours d’avant`))),
+    kpi('Ventes TTC, 30 jours', money(k.month), k.growth === null ? 'Pas encore de période à comparer' : h('span', { class: k.growth >= 0 ? 'good' : 'bad' }, h('span', { class: 'row', style: 'gap:6px' }, icon(k.growth >= 0 ? 'trending-up' : 'trending-down'), `${percent(k.growth)} sur les 30 jours d’avant`))),
     kpi('Aujourd’hui', money(k.today), k.today ? 'Facturé depuis ce matin' : 'Aucune vente pour l’instant'),
     kpi('À encaisser', money(k.receivable), count ? h('span', { class: 'bad' }, `dont ${money(late)} en retard`) : 'Aucun retard'),
     kpi('Santé de l’entreprise', `${k.health}/100`, chip(word, tone, 'heart-pulse')));

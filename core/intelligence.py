@@ -32,7 +32,7 @@ class AtlasNarrativeEngine:
 
         parts = []
         if revenue > 0:
-            parts.append(f"Au cours des 30 derniers jours, le chiffre d'affaires s'élève à {format_money(revenue)}.")
+            parts.append(f"Au cours des 30 derniers jours, les ventes s'élèvent à {format_money(revenue)} TTC.")
         else:
             parts.append("Aucune vente n'a été enregistrée sur les 30 derniers jours.")
 
@@ -136,28 +136,29 @@ class AtlasIntelligenceEngine:
             return f"📦 Réapprovisionnement nécessaire : {products}"
         return None
 
+    def _margin_rate(self, start: int, end: int):
+        """Marge en % du prix réellement facturé, remises comprises, sur les articles dont le coût est connu."""
+        row = self.db.fetch_one("""
+            SELECT SUM(il.total_ht) AS sales, SUM(il.quantity * p.cost_price) AS cost
+            FROM invoice_lines il
+            JOIN products p ON il.product_id = p.id
+            JOIN invoices i ON il.invoice_id = i.id
+            WHERE i.status != 'draft' AND p.cost_price > 0
+              AND i.invoice_date > date('now', 'localtime', ?) AND i.invoice_date <= date('now', 'localtime', ?)
+        """, (f"-{start} days", f"-{end} days"))
+        return (row['sales'] - row['cost']) / row['sales'] * 100 if row['sales'] else None
+
     def check_margin_decline(self):
-        avg_margin_now = self.db.fetch_one("""
-            SELECT AVG(il.unit_price - p.cost_price) as margin
-            FROM invoice_lines il
-            JOIN products p ON il.product_id = p.id
-            JOIN invoices i ON il.invoice_id = i.id
-            WHERE i.invoice_date >= date('now', '-30 days')
-        """)['margin'] or 0
-        avg_margin_before = self.db.fetch_one("""
-            SELECT AVG(il.unit_price - p.cost_price) as margin
-            FROM invoice_lines il
-            JOIN products p ON il.product_id = p.id
-            JOIN invoices i ON il.invoice_id = i.id
-            WHERE i.invoice_date BETWEEN date('now', '-60 days') AND date('now', '-31 days')
-        """)['margin'] or 0
-        if avg_margin_before > 0 and avg_margin_now < avg_margin_before * 0.9:
-            return f"⚠️ Marge en baisse de {((avg_margin_before-avg_margin_now)/avg_margin_before*100):.1f}%"
+        now, before = self._margin_rate(30, 0), self._margin_rate(60, 30)
+        if now is not None and before is not None and before > 0 and now < before * 0.9:
+            return f"⚠️ Marge en baisse : {now:.1f} % des ventes sur 30 jours, contre {before:.1f} % avant.".replace(".", ",", 2)
         return None
 
     def check_seasonality_campaign(self):
-        last_7d = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date >= date('now', '-7 days')")['total'] or 0
-        prev_7d = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date BETWEEN date('now', '-14 days') AND date('now', '-8 days')")['total'] or 0
+        last_7d, prev_7d = (self.db.fetch_one("""
+            SELECT SUM(total_ttc) AS total FROM invoices WHERE status != 'draft'
+              AND invoice_date > date('now', 'localtime', ?) AND invoice_date <= date('now', 'localtime', ?)
+        """, period)['total'] or 0 for period in (("-7 days", "-0 days"), ("-14 days", "-7 days")))
         if prev_7d > 0 and last_7d > prev_7d * 1.5:
             return f"🔥 Forte hausse des ventes cette semaine (+{((last_7d-prev_7d)/prev_7d*100):.0f}%). Campagne marketing ?"
         return None
@@ -174,7 +175,7 @@ class AtlasIntelligenceEngine:
         rows = self.db.fetch_all("""
             SELECT invoice_date, SUM(total_ttc) as revenue
             FROM invoices
-            WHERE invoice_date >= date('now', '-60 days') AND status != 'draft'
+            WHERE invoice_date >= date('now', 'localtime', '-60 days') AND status != 'draft'
             GROUP BY invoice_date
             ORDER BY invoice_date
         """)
@@ -196,7 +197,7 @@ class AtlasIntelligenceEngine:
         return None
 
     def check_cashflow_risk(self):
-        avg_monthly = self.db.fetch_one("SELECT AVG(monthly) FROM (SELECT SUM(total_ttc) as monthly FROM invoices WHERE invoice_date >= date('now', '-3 months') GROUP BY strftime('%Y-%m', invoice_date))")[0] or 1
+        avg_monthly = InvoiceEngine(self.db, self.app).daily_sales_average() * 30 or 1
         unpaid = self.db.fetch_one("SELECT SUM(total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id=invoices.id),0)) as due FROM invoices WHERE status IN ('sent','partial') AND due_date < date('now','localtime')")['due'] or 0
         # Seuls les retards comptent : une facture pas encore échue n'est pas un risque
         if unpaid > 0.3 * avg_monthly:
@@ -214,7 +215,7 @@ class AtlasIntelligenceEngine:
         sales_30d = self.db.fetch_one("""
             SELECT SUM(quantity) as qty FROM invoice_lines il
             JOIN invoices i ON il.invoice_id = i.id
-            WHERE il.product_id=? AND i.invoice_date >= date('now', '-30 days')
+            WHERE il.product_id=? AND i.invoice_date > date('now', 'localtime', '-30 days')
         """, (product_id,))['qty'] or 0
         avg_daily = sales_30d / 30
         lead_time = 7

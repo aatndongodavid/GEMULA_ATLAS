@@ -83,7 +83,7 @@ export async function newInvoice(customerId) {
   products = products.filter((p) => p.active);
   if (!customers.length) { toast('Ajoutez d’abord un client', 'bad'); editCustomer(null, (id) => newInvoice(id)); return; }
   const { settings, decimals } = session.data;
-  const round = (v) => Math.round((v + Number.EPSILON) * 10 ** decimals) / 10 ** decimals;
+  const round = (v) => Math.round(Number((v * 10 ** decimals).toFixed(6))) / 10 ** decimals;
   const lines = h('div', { class: 'lines' });
   const sums = h('div', { class: 'totals', 'aria-live': 'polite' });
   const terms = () => customers.find((c) => String(c.id) === form.elements.customer_id.value)?.payment_terms ?? settings.payment_terms;

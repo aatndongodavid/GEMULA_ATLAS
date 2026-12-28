@@ -5,6 +5,8 @@ Mise en forme des montants, commune aux écrans, aux textes et aux PDF.
 """
 from __future__ import annotations
 
+import math
+
 from config import AtlasConfig
 
 # Monnaies sans centimes
@@ -18,7 +20,9 @@ def currency_decimals(currency: str | None = None) -> int:
 
 
 def round_money(value: float, currency: str | None = None) -> float:
-    return round(value + 0.0, currency_decimals(currency))
+    """Arrondi commercial (0,5 monte), identique à celui de l'écran. round() de Python arrondit 0,5 au pair."""
+    factor = 10 ** currency_decimals(currency)
+    return math.floor(round(value * factor, 6) + 0.5) / factor
 
 
 def format_money(value: float | None, currency: str | None = None) -> str:

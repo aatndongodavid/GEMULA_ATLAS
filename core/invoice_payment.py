@@ -126,7 +126,7 @@ class InvoiceEngine:
                    SUM(total_ttc) as total_issued,
                    SUM(CASE WHEN status='paid' THEN total_ttc ELSE 0 END) as total_paid
             FROM invoices
-            WHERE invoice_date >= date('now', ?) AND status != 'draft'
+            WHERE invoice_date >= date('now', 'localtime', ?) AND status != 'draft'
             GROUP BY day
             ORDER BY day
         """, (f'-{days} days',))
@@ -294,18 +294,40 @@ class InvoiceEngine:
         else:
             return "Critique"
 
+    def daily_sales_average(self) -> float:
+        """Ventes TTC par jour sur 90 jours, ou depuis la première vente si l'activité est plus récente."""
+        row = self.db.fetch_one("""
+            SELECT SUM(total_ttc) AS total, julianday('now', 'localtime', 'start of day') - julianday(MIN(invoice_date)) + 1 AS days
+            FROM invoices WHERE status != 'draft' AND invoice_date > date('now', 'localtime', '-90 days')
+              AND invoice_date <= date('now', 'localtime')
+        """)
+        if not row['total']:
+            return 0.0
+        older = self.db.fetch_one("SELECT 1 FROM invoices WHERE status != 'draft' "
+                                  "AND invoice_date <= date('now', 'localtime', '-90 days') LIMIT 1")
+        return row['total'] / (90 if older else row['days'])
+
+    def payment_delay(self) -> int:
+        """Jours entre la facture et l'argent reçu, en moyenne pondérée sur 6 mois ; sinon le délai des réglages."""
+        delay = self.db.fetch_one("""
+            SELECT SUM(p.amount * MAX(0, julianday(p.payment_date) - julianday(i.invoice_date))) / SUM(p.amount) AS days
+            FROM payments p JOIN invoices i ON i.id = p.invoice_id
+            WHERE p.payment_date > date('now', 'localtime', '-180 days')
+        """)['days']
+        return round(delay) if delay is not None else int(AtlasConfig.settings.get("payment_terms", 30))
+
     def cash_flow_projection(self, months: int = 3) -> pd.DataFrame:
         """Encaissements attendus par mois.
 
         due : reste dû des factures émises (les retards sont comptés dans le premier mois)
-        estimated : ventes futures, 80 % de la moyenne mensuelle des 90 derniers jours
+        estimated : ventes futures, 80 % de la moyenne des 90 derniers jours, encaissées après le délai de paiement
         """
-        first = datetime.now().replace(day=1)
+        today = datetime.now()
         labels = []
         for i in range(months):
-            index = first.year * 12 + first.month - 1 + i
+            index = today.year * 12 + today.month - 1 + i
             labels.append(f"{index // 12}-{index % 12 + 1:02d}")
-        due = dict.fromkeys(labels, 0.0)
+        due, estimated = dict.fromkeys(labels, 0.0), dict.fromkeys(labels, 0.0)
         for row in self.db.fetch_all("""
             SELECT strftime('%Y-%m', due_date) AS month,
                    SUM(total_ttc - IFNULL((SELECT SUM(amount) FROM payments WHERE invoice_id = invoices.id), 0)) AS due
@@ -314,13 +336,12 @@ class InvoiceEngine:
             month = max(row['month'], labels[0])
             if month in due:
                 due[month] += row['due'] or 0.0
-        recent = self.db.fetch_one("""
-            SELECT SUM(total_ttc) AS total FROM invoices
-            WHERE status != 'draft' AND invoice_date > date('now', 'localtime', '-90 days')
-              AND invoice_date <= date('now', 'localtime')
-        """)['total'] or 0.0
-        estimated = recent / 3 * 0.8
-        df = pd.DataFrame({"month": labels, "due": list(due.values()), "estimated": [estimated] * months})
+        # Jour par jour à partir de demain : les ventes passées sont déjà dans « due »
+        daily, received = self.daily_sales_average() * 0.8, today + timedelta(days=1 + self.payment_delay())
+        while (month := received.strftime("%Y-%m")) <= labels[-1]:
+            estimated[month] += daily
+            received += timedelta(days=1)
+        df = pd.DataFrame({"month": labels, "due": list(due.values()), "estimated": list(estimated.values())})
         df["inflow"] = df["due"] + df["estimated"]
         return df
 

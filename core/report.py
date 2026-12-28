@@ -63,7 +63,8 @@ def build_report(app, forecast: dict, path: str) -> str:
             weeks.append([f"{day:%d/%m/%Y}" + (f" ({len(chunk)} j)" if len(chunk) < 7 else ""),
                           format_money(sum(d["value"] for d in chunk))])
         story.append(_table(weeks, [45 * mm, 45 * mm]))
-        story.append(Paragraph(escape(f"Méthode : {forecast['expert']['model']}. Fourchette à 80 %."), small))
+        story.append(Paragraph(escape("Méthode : moyenne de plusieurs modèles, dont le principal est "
+                                      f"{forecast['expert']['model']}. Fourchette à 80 %."), small))
     else:
         story.append(text("Pas encore assez de ventes enregistrées pour établir une prévision."))
     SimpleDocTemplate(path, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm,
