@@ -1,0 +1,5 @@
+# Ancienne interface de bureau : python main.py --classic
+-r requirements.txt
+customtkinter>=5.2.0
+matplotlib>=3.7.0
+tkcalendar>=1.6.1

@@ -5,20 +5,23 @@ Configuration globale de l'application Dataikos Atlas.
 Chargée au démarrage ; paramètres persistés dans data/settings.json.
 """
 from __future__ import annotations
-import os
+
 import json
+import os
+
 
 class AtlasConfig:
-    APP_NAME = "Dataikos Atlas"
-    APP_VERSION = "3.0.0"
-    COMPANY = "Dataikos"
+    APP_NAME = "Gemula Atlas"
+    APP_VERSION = "4.0.0"
+    COMPANY = "Gemula"
 
     if '__file__' in globals():
         BASE_DIR = os.path.dirname(os.path.abspath(__file__))
     else:
         BASE_DIR = os.getcwd()
 
-    DATA_DIR = os.path.join(BASE_DIR, "data")
+    # ATLAS_DATA_DIR permet de garder les données ailleurs (démonstration, tests, clé USB…)
+    DATA_DIR = os.environ.get("ATLAS_DATA_DIR") or os.path.join(BASE_DIR, "data")
     CONFIG_FILE = os.path.join(DATA_DIR, "settings.json")
     DB_FILE = os.path.join(DATA_DIR, "atlas.db")
     LOGO_PATH = os.path.join(BASE_DIR, "assets", "logo.png")
@@ -82,8 +85,11 @@ class AtlasConfig:
     @classmethod
     def save_settings(cls):
         try:
-            with open(cls.CONFIG_FILE, 'w', encoding='utf-8') as f:
+            # Écriture dans un fichier voisin puis remplacement : jamais de réglages à moitié écrits
+            temporary = cls.CONFIG_FILE + ".tmp"
+            with open(temporary, 'w', encoding='utf-8') as f:
                 json.dump(cls.settings, f, indent=4, ensure_ascii=False)
+            os.replace(temporary, cls.CONFIG_FILE)
         except Exception as e:
             print(f"Error saving settings: {e}")
 

@@ -296,7 +296,7 @@ class AtlasAnalyticsView(ctk.CTkFrame):
             story.append(Paragraph("(Graphique non disponible)", normal_style))
 
         story.append(Spacer(1, 30))
-        footer_text = "Rapport généré automatiquement par Dataikos Atlas – Données confidentielles."
+        footer_text = "Rapport généré automatiquement par Gemula Atlas – Données confidentielles."
         story.append(Paragraph(footer_text, ParagraphStyle('Footer', parent=styles['Normal'], fontSize=8, textColor=colors.grey, alignment=1)))
 
         doc.build(story)

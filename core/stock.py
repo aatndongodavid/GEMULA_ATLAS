@@ -27,13 +27,26 @@ class StockEngine:
 
     def add_movement(self, product_id: int, movement_type: str, quantity: int,
                      unit_price: float = None, reason: str = "", reference: str = "", user_id: int = None):
-        if quantity <= 0:
+        movement_type = movement_type.lower()
+        # Un inventaire peut ramener le stock à zéro ; une entrée ou une sortie est toujours positive
+        if quantity < 0 or (quantity == 0 and movement_type != 'adjustment'):
             raise ValueError("La quantité doit être positive")
+        self.db.begin_write()
+        try:
+            new_stock = self._apply_movement(product_id, movement_type, quantity, unit_price, reason, reference, user_id)
+            self.db.commit()
+        except Exception:
+            self.db.conn.rollback()
+            raise
+
+        self.app.log_action("stock_movement", f"Produit {product_id} - {movement_type} - {quantity}")
+        return new_stock
+
+    def _apply_movement(self, product_id, movement_type, quantity, unit_price, reason, reference, user_id):
         product = self.db.fetch_one("SELECT * FROM products WHERE id = ?", (product_id,))
         if not product:
             raise ValueError("Produit introuvable")
 
-        movement_type = movement_type.lower()
         if movement_type not in ('in', 'out', 'adjustment'):
             raise ValueError("Type de mouvement invalide")
 
@@ -53,9 +66,6 @@ class StockEngine:
 
         self.db.execute("UPDATE products SET current_stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (new_stock, product_id))
-        self.db.commit()
-
-        self.app.log_action("stock_movement", f"Produit {product_id} - {movement_type} - {quantity}")
         return new_stock
 
     def get_movements(self, product_id: Optional[int] = None, days: int = 30):
@@ -80,7 +90,6 @@ class StockEngine:
         return rows
 
     def get_low_stock_products(self):
-        threshold = AtlasConfig.settings.get("stock_alert_threshold", 10)
         return self.db.fetch_all("SELECT * FROM products WHERE current_stock <= min_stock AND min_stock > 0 AND active = 1")
 
     def get_top_margin_products(self, limit=5):
@@ -95,11 +104,11 @@ class StockEngine:
     def get_slow_moving_products(self, days=90):
         return self.db.fetch_all("""
             SELECT p.* FROM products p
-            LEFT JOIN stock_movements sm ON p.id = sm.product_id
-            WHERE p.active = 1
+            LEFT JOIN stock_movements sm ON p.id = sm.product_id AND sm.movement_type = 'out'
+            WHERE p.active = 1 AND p.created_at < date('now', ?)
             GROUP BY p.id
             HAVING MAX(sm.created_at) < date('now', ?) OR MAX(sm.created_at) IS NULL
-        """, (f'-{days} days',))
+        """, (f'-{days} days', f'-{days} days'))
 
     def product_performance_score(self, product_id: int) -> float:
         prod = self.db.fetch_one("SELECT * FROM products WHERE id=?", (product_id,))

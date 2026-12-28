@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Données propres à chaque installation : jamais dans le dépôt
+data/settings.json
+data/uploads/
+data/demo/
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+reports/

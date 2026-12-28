@@ -31,13 +31,19 @@ class BusinessMetricsEngine:
         return row['total'] or 0.0
 
     def get_last_30_days_revenue(self):
-        row = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date >= date('now', '-30 days') AND status != 'draft'")
+        row = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date > date('now', 'localtime', '-30 days') AND invoice_date <= date('now', 'localtime') AND status != 'draft'")
         return row['total'] or 0.0
+
+    def get_previous_30_days_revenue(self):
+        row = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date > date('now', 'localtime', '-60 days') AND invoice_date <= date('now', 'localtime', '-30 days') AND status != 'draft'")
+        return row['total'] or 0.0
+
+    def has_previous_period(self) -> bool:
+        return self.get_previous_30_days_revenue() > 0
 
     def get_growth_percentage(self):
         current = self.get_last_30_days_revenue()
-        previous = self.db.fetch_one("SELECT SUM(total_ttc) as total FROM invoices WHERE invoice_date BETWEEN date('now', '-60 days') AND date('now', '-31 days') AND status != 'draft'")
-        prev = previous['total'] or 0.0
+        prev = self.get_previous_30_days_revenue()
         if prev == 0:
             return 100.0 if current > 0 else 0.0
         return ((current - prev) / prev) * 100
