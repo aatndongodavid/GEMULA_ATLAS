@@ -8,7 +8,7 @@ from fastapi import APIRouter
 from config import AtlasConfig
 from server.common import rows
 from server.context import Member
-from server.routes.stock import LOW_STOCK, reorder_quantities
+from server.routes.stock import plans, products_to_order
 
 router = APIRouter()
 
@@ -30,7 +30,7 @@ def overdue(ctx) -> list[dict]:
 def counts(ctx: Member):
     """Compteurs du menu."""
     return {
-        "stock": ctx.db.fetch_one(f"SELECT COUNT(*) n FROM products WHERE {LOW_STOCK}")["n"],
+        "stock": sum(p["to_order"] for p in plans(ctx).values()),
         "invoices": ctx.db.fetch_one("SELECT COUNT(*) n FROM invoices WHERE status IN ('sent','partial') AND due_date < ?",
                                      (date.today().isoformat(),))["n"],
     }
@@ -69,7 +69,7 @@ def dashboard(ctx: Member):
         "late_total": sum(i["remaining"] for i in late),
         "late_count": len(late),
         "reminder_delay": delay,
-        "to_order": reorder_quantities(ctx),
+        "to_order": products_to_order(ctx),
         "signals": [re.sub(r"^[^\w(]+", "", s) for s in signals if s],
         "kpis": {
             "today": metrics.get_today_revenue(),

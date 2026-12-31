@@ -61,6 +61,8 @@ class AtlasConfig:
         "reminder_delay": 7,
         "seasonality_period": 12,
         "forecast_horizon": 30,
+        "supplier_delay": 7,
+        "order_cover": 30,
         "auto_optimization": True,
         "model_selection": "auto",
         "ui_theme": "Light",

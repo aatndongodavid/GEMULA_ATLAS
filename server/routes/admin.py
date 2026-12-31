@@ -46,6 +46,8 @@ class Settings(Payload):
     reminder_delay: Annotated[int, Field(ge=0, le=365)]
     stock_alert_threshold: Annotated[int, Field(ge=0, le=1_000_000)]
     forecast_horizon: Annotated[int, Field(ge=7, le=90)]
+    supplier_delay: Annotated[int, Field(ge=0, le=60)]
+    order_cover: Annotated[int, Field(ge=1, le=60)]
 
 
 @router.get("/users")

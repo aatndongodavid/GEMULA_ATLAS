@@ -1,6 +1,7 @@
 // Fiches et saisies, accessibles depuis n'importe quelle page.
 import { api, download, session } from './api.js';
-import { addDays, day, dateTime, isoDay, money, num, parseDay, plural } from './format.js';
+import { chart } from './charts.js';
+import { addDays, day, dateTime, isoDay, longDay, money, num, parseDay, plural, shortDay } from './format.js';
 import { busy, button, chip, fail, field, formDialog, h, icon, iconButton, menuButton, meter, openDialog, toast } from './ui.js';
 
 const listeners = [];
@@ -155,8 +156,29 @@ export async function newInvoice(customerId) {
 /* ---------- Stock ---------- */
 export function stockState(p) {
   if (p.current_stock <= 0) return { label: 'Rupture', tone: 'bad', icon: 'circle-alert' };
-  if (p.min_stock > 0 && p.current_stock <= p.min_stock) return { label: 'À commander', tone: 'warn', icon: 'triangle-alert' };
+  if (p.plan.to_order) return { label: 'À commander', tone: 'warn', icon: 'triangle-alert' };
+  if (p.plan.soon) return { label: 'À prévoir', tone: 'info', icon: 'calendar-days' };
   return { label: 'En stock', tone: 'good', icon: 'circle-check' };
+}
+/* Une phrase pour décider : l'urgence, puis la quantité */
+export function orderAdvice(p) {
+  const { plan } = p, amount = `commander environ ${num(plan.suggested)}`;
+  if (p.current_stock <= 0) return `En rupture · ${amount}`;
+  if (!plan.forecast) return `${num(p.current_stock)} en stock, seuil ${num(p.min_stock)} · ${amount}`;
+  if (plan.soon) return `À commander avant le ${longDay(parseDay(plan.order_by)).toLowerCase()} · environ ${num(plan.suggested)}`;
+  return `${plan.days_left === null ? `${num(p.current_stock)} en stock` : `Il reste ${plural(plan.days_left, 'jour')} de stock`}${p.min_stock > 0 && p.current_stock <= p.min_stock ? ', seuil atteint' : ''} · ${amount}`;
+}
+function orderPlan(p) {
+  const { plan } = p, { supplier_delay: delay, order_cover: cover } = session.data.settings;
+  if (!p.active) return null;
+  if (!plan.forecast) return h('div', null, h('h3', null, 'Prochaine commande'), h('p', { class: 'note' }, icon('info'), h('span', null, plan.to_order ? `Commander environ ${num(plan.suggested)}. ` : '', 'Ventes trop rares ou trop récentes pour une prévision : Atlas se fie au seuil d’alerte.')));
+  const { projection } = plan, empty = p.current_stock <= 0;
+  const when = plan.to_order ? 'Dès maintenant' : plan.order_by ? `Avant le ${day(plan.order_by)}` : 'Rien à prévoir';
+  return h('div', { class: 'stack' }, h('h3', null, 'Prochaine commande'),
+    h('dl', { class: 'facts' }, fact('Commander', when), fact('Quantité conseillée', plan.suggested ? num(plan.suggested) : 'Rien pour l’instant'), fact('Rupture estimée', empty ? 'Déjà en rupture' : plan.stockout_on ? day(plan.stockout_on) : 'Dans plus de 3 mois')),
+    !empty && chart({ label: `Stock prévu de ${p.name} sans nouvelle commande`, labels: projection.map((r) => shortDay(r.day)), titles: projection.map((r) => day(r.day)), format: (v) => num(v), height: 190, table: false,
+      series: [{ name: 'Stock prévu', color: 'var(--series-1)', area: true, values: projection.map((r) => r.stock) }, { name: 'Si les ventes sont fortes', color: 'var(--series-2)', dash: true, values: projection.map((r) => r.careful) }] }),
+    h('p', { class: 'muted small' }, `Calcul : ${num(plan.expected)} ventes prévues en ${plural(delay + cover, 'jour')} (${plural(delay, 'jour')} de livraison, puis ${num(cover)} à couvrir), plus ${num(plan.reserve)} de réserve, moins ${num(p.current_stock)} en stock${p.max_stock ? `. Maximum en rayon : ${num(p.max_stock)}` : ''}. Une commande déjà passée n’est pas déduite.`));
 }
 export const stockRatio = (p) => p.current_stock / Math.max(p.max_stock || p.min_stock * 3, p.current_stock, 1);
 export function productMenu(p) {
@@ -184,6 +206,7 @@ export async function openProduct(id) {
     h('div', null, meter(stockRatio(p), state.tone), h('p', { class: 'muted small', style: 'margin-top:6px' }, p.min_stock ? `Seuil d’alerte : ${num(p.min_stock)}${p.max_stock ? ` · maximum : ${num(p.max_stock)}` : ''}` : 'Aucun seuil d’alerte')),
     h('dl', { class: 'facts' }, fact('Code', p.code), fact('Catégorie', p.category || '–'), fact('Emplacement', p.location || '–'), fact('Prix de vente', money(p.unit_price)), fact('Prix d’achat', p.cost_price == null ? '–' : money(p.cost_price)), fact('Marge', margin == null ? '–' : `${num(margin, 1)} %`), fact('Vendus en 30 jours', num(p.sold_30)), fact('Performance', `${num(p.score)}/100`), fact('Valeur du stock', p.cost_price == null ? '–' : money(p.cost_price * p.current_stock))),
     p.description && h('p', null, p.description),
+    orderPlan(p),
     h('div', null, h('h3', null, 'Derniers mouvements'), p.movements.length ? h('table', { class: 'mini' }, h('tbody', null, p.movements.map((m) => { const [label, tone, name, sign] = MOVES[m.movement_type]; return h('tr', null, h('td', null, chip(label, tone, name)), h('td', { style: 'text-align:left' }, m.reason || '–', m.reference && ` · ${m.reference}`, h('div', { class: 'muted small' }, dateTime(m.created_at))), h('td', null, `${sign}${num(m.quantity)}`)); }))) : h('p', { class: 'muted' }, 'Aucun mouvement.'))],
   foot: can('stock') && [button('Modifier', { icon: 'pencil', onclick: () => { dialog.close(); editProduct(p); } }), move] });
 }

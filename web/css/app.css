@@ -306,6 +306,8 @@ dialog::backdrop { background: var(--scrim); -webkit-backdrop-filter: blur(3px);
 .event { display: flex; gap: 12px; align-items: center; padding: 10px var(--pad); border-bottom: 1px solid var(--edge); }
 
 /* ---------- Petits écrans : le dock remplace la barre latérale ---------- */
+@media (max-width: 1320px) { .data .wide-lg { display: none; } }
+@media (max-width: 1120px) { .data .wide-md { display: none; } }
 @media (max-width: 1100px) {
   .c4, .c5, .c6, .c7, .c8 { grid-column: span 12; }
   .kpis { grid-template-columns: 1fr 1fr; }

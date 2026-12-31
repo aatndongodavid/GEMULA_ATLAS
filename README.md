@@ -42,7 +42,8 @@ Atlas utilise Edge ou Chrome pour sa fenêtre, sinon votre navigateur habituel. 
 
 - **Accueil** : factures à relancer, produits à commander, chiffres clés, prévision à 30 jours.
 - **Factures** : création, acomptes, relance préparée pour WhatsApp ou l'e-mail, PDF, export CSV.
-- **Stock** : niveaux, seuils, entrées, sorties, inventaires, marges.
+- **Stock** : niveaux, seuils, entrées, sorties, inventaires, marges. Pour chaque produit : jours de stock restants,
+  date limite de commande et quantité conseillée, calculés à partir de la prévision de ses ventes.
 - **Clients** : solde dû, plafond de crédit, fiabilité de paiement.
 - **Prévisions** : ventes attendues avec fourchette, fiabilité mesurée en rejouant jusqu’à 4 périodes passées, encaissements à venir, rapport PDF.
 - **Partout** : recherche avec `Ctrl K`, thèmes clair et sombre, quatre couleurs, menu latéral ou dock.

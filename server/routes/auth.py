@@ -33,7 +33,8 @@ def describe(ctx) -> dict:
         "user": {**user, "role_label": ROLES.get(user["role"], user["role"])},
         "can": {"sell": user["role"] in CAN_SELL, "stock": user["role"] in CAN_STOCK, "admin": user["role"] == "admin"},
         "settings": {key: settings[key] for key in ("company_name", "currency", "vat_rate", "payment_terms",
-                                                    "stock_alert_threshold", "forecast_horizon")},
+                                                    "stock_alert_threshold", "forecast_horizon",
+                                                    "supplier_delay", "order_cover")},
         "decimals": currency_decimals(),
         "version": AtlasConfig.APP_VERSION,
     }

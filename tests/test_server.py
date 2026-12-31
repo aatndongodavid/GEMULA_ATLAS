@@ -209,4 +209,6 @@ def test_demonstration_coherente(app, admin):
     assert client.post("/api/login", json={"username": "admin", "password": demo.PASSWORD}).status_code == 200
     data = client.get("/api/dashboard").json()
     assert data["to_remind"] and len(data["to_order"]) >= 3
+    urgent = [p for p in data["to_order"] if p["plan"]["to_order"]]
+    assert client.get("/api/counts").json()["stock"] == len(urgent) >= 3
     assert all(p["current_stock"] >= 0 for p in client.get("/api/products").json())

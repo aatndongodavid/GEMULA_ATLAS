@@ -219,9 +219,9 @@ export function bindForm(form, save, problem, submit) {
 }
 
 /* ---------- Tableaux ---------- */
-// columns : { key, label, right, sort, cell(row), optional }
+// columns : { key, label, right, sort, cell(row), optional (caché sur petit écran), wide ('lg' ou 'md' : caché aussi quand la fenêtre se réduit) }
 export function dataTable({ label, columns, rows, onopen, actions, sort, onsort }) {
-  const head = columns.map((c) => h('th', { scope: 'col', class: c.right ? 'r' : null, 'aria-sort': c.sort && sort?.key === c.sort ? (sort.desc ? 'descending' : 'ascending') : null },
+  const head = columns.map((c) => h('th', { scope: 'col', class: `${c.right ? 'r' : ''} ${c.wide ? `wide-${c.wide}` : ''}`, 'aria-sort': c.sort && sort?.key === c.sort ? (sort.desc ? 'descending' : 'ascending') : null },
     c.sort ? h('button', { type: 'button', onclick: () => onsort(c.sort) }, c.label, sort?.key === c.sort && icon(sort.desc ? 'arrow-down' : 'arrow-up')) : c.label));
   const body = rows.map((row) => h('tr', {
     class: onopen ? 'link' : null,
@@ -230,7 +230,7 @@ export function dataTable({ label, columns, rows, onopen, actions, sort, onsort 
       const trigger = event.currentTarget.querySelector('.act button');
       if (trigger) { event.preventDefault(); trigger.click(); }
     },
-  }, columns.map((c) => h('td', { class: `${c.right ? 'r num' : ''} ${c.optional ? 'opt' : ''}`, style: c.order ? `order:${c.order}` : null }, c.cell(row))),
+  }, columns.map((c) => h('td', { class: `${c.right ? 'r num' : ''} ${c.optional ? 'opt' : ''} ${c.wide ? `wide-${c.wide}` : ''}`, style: c.order ? `order:${c.order}` : null }, c.cell(row))),
   actions && h('td', { class: 'act r' }, menuButton(iconButton(`Actions pour ${actions.name(row)}`, 'ellipsis'), () => actions.items(row)))));
   return h('div', { class: 'scroll' }, h('table', { class: 'data' }, h('caption', { class: 'sr' }, label),
     h('thead', null, h('tr', null, head, actions && h('th', { scope: 'col' }, h('span', { class: 'sr' }, 'Actions')))), h('tbody', null, body)));

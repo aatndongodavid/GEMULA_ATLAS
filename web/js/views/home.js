@@ -1,5 +1,5 @@
 import { api, session } from '../api.js';
-import { can, createItems, openCustomer, openInvoice, openProduct, remind, stockMovement } from '../actions.js';
+import { can, createItems, openCustomer, openInvoice, openProduct, orderAdvice, remind, stockMovement } from '../actions.js';
 import { chart } from '../charts.js';
 import { day, longDay, money, num, percent, plural, shortDay } from '../format.js';
 import { button, card, chip, h, icon, meter, skeleton } from '../ui.js';
@@ -30,7 +30,7 @@ export async function render(page) {
 }
 
 function todayLine(d) {
-  const parts = [d.to_remind.length && plural(d.to_remind.length, 'facture à relancer', 'factures à relancer'), d.to_order.length && plural(d.to_order.length, 'produit à commander', 'produits à commander')].filter(Boolean);
+  const parts = [d.to_remind.length && plural(d.to_remind.length, 'facture à relancer', 'factures à relancer'), urgent(d).length && plural(urgent(d).length, 'produit à commander', 'produits à commander')].filter(Boolean);
   return parts.length ? `${parts.join(' et ')}.` : d.has_sales ? 'Rien d’urgent aujourd’hui.' : 'Mettons Atlas en route.';
 }
 function reminders(d) {
@@ -39,11 +39,12 @@ function reminders(d) {
     h('div', { class: 'grow' }, h('button', { type: 'button', class: 'linkish clip', onclick: () => openInvoice(i.id) }, i.customer_name), h('p', { class: 'muted small clip' }, `${i.invoice_number} · ${plural(i.days_late, 'jour')} de retard`)),
     h('strong', { class: 'num' }, money(i.remaining)), button('Relancer', { small: true, 'aria-label': `Relancer ${i.customer_name}`, onclick: () => remind(i.id) })))));
 }
+const urgent = (d) => d.to_order.filter((p) => p.plan.to_order);
 function orders(d) {
-  if (!d.to_order.length) return card('À commander', null, h('p', { class: 'note' }, icon('circle-check'), h('span', null, 'Aucun produit sous son seuil d’alerte.')));
-  return card(`À commander · ${num(d.to_order.length)}`, more('#/stock?filtre=low', 'Tout voir'), h('ul', { class: 'todo' }, d.to_order.slice(0, 4).map((p) => h('li', null,
-    h('div', { class: 'grow' }, h('button', { type: 'button', class: 'linkish clip', onclick: () => openProduct(p.id) }, p.name), h('p', { class: 'muted small' }, `${num(p.current_stock)} en stock, seuil ${num(p.min_stock)} · commander environ ${num(p.suggested)}`), h('div', { style: 'margin-top:6px' }, meter(p.current_stock / (p.min_stock * 2), p.current_stock ? 'warn' : 'bad'))),
-    can('stock') && button('Réceptionner', { small: true, 'aria-label': `Enregistrer la réception de ${p.name}`, onclick: () => stockMovement(p, 'in', p.suggested) })))));
+  if (!d.to_order.length) return card('À commander', null, h('p', { class: 'note' }, icon('circle-check'), h('span', null, 'Rien à commander dans les 7 prochains jours.')));
+  return card(urgent(d).length ? `À commander · ${num(urgent(d).length)}` : 'À commander bientôt', more('#/stock?filtre=low', 'Tout voir'), h('ul', { class: 'todo' }, d.to_order.slice(0, 4).map((p) => h('li', null,
+    h('div', { class: 'grow' }, h('button', { type: 'button', class: 'linkish clip', onclick: () => openProduct(p.id) }, p.name), h('p', { class: 'muted small' }, orderAdvice(p)), h('div', { style: 'margin-top:6px' }, meter(p.plan.days_left === null ? p.current_stock / Math.max(p.min_stock * 2, 1) : p.plan.days_left / 30, !p.current_stock ? 'bad' : p.plan.to_order ? 'warn' : 'info'))),
+    can('stock') && button('Réceptionner', { small: true, 'aria-label': `Enregistrer la réception de ${p.name}`, onclick: () => stockMovement(p, 'in', p.plan.suggested) })))));
 }
 function kpis({ kpis: k, late_total: late, late_count: count }) {
   const [, word, tone] = HEALTH.find(([min]) => k.health >= min);

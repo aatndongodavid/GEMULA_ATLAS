@@ -12,7 +12,8 @@ Parler français, dans l'interface comme dans les échanges, avec des phrases si
 
 ## Où se trouve quoi
 
-- `core/` : règles métier, sans interface. Une règle de calcul se corrige ici, avec un test.
+- `core/` : règles métier, sans interface. Une règle de calcul se corrige ici, avec un test. `forecast.py` prévoit les ventes
+  totales, `reorder.py` les commandes produit par produit.
 - `server/` : API FastAPI. `context.py` porte la session et les rôles, `routes/` un fichier par domaine.
 - `web/` : HTML, CSS et modules JavaScript sans étape de construction. `css/tokens.css` pour les couleurs, `js/ui.js` pour les
   composants, `js/actions.js` pour les fiches et formulaires, `js/views/` pour les pages.
